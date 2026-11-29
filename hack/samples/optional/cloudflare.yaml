@@ -195,12 +195,19 @@ spec:
     externaldns:
       enabled: true
       policy: sync
+      # Ownership registry: the zone is shared and `sync` deletes records carrying this owner ID,
+      # so the ID is unique per environment and the prefix keeps TXT records apart from CNAMEs.
+      txtOwnerId: ${PUBLIC_DOMAIN_NAME}
+      txtPrefix: "edns-%{record_type}-"
+      enableGatewayListenerSets: true
+      # Allowlist: only gateways in this namespace (the Cloudflare ones) are published.
+      gatewayNamespace: cloudflare-system
       sources:
         - gateway-grpcroute
         - gateway-httproute
+      # The filter must match the Cloudflare zone itself; records are scoped by gateway below.
       domainFilters:
-        - ${PUBLIC_DOMAIN_NAME}
-        - "*.${PUBLIC_DOMAIN_NAME}"
+        - ${CLOUDFLARE_ZONE_NAME}
       env:
         - name: CF_API_TOKEN
           valueFrom:
