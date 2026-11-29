@@ -11,13 +11,15 @@ spec:
   dependsOn:
     - name: flux
       namespace: sre
-    # - name: envoy
-    #   namespace: kube-system
+    - name: gateway
+      namespace: kube-system
+    - name: gateway-cloudflare
+      namespace: cloudflare-system
   chart:
     spec:
       interval: 5m
       chart: mke-demo-app
-      version: 0.1.1
+      version: 0.1.2
       sourceRef:
         kind: HelmRepository
         name: labsonline-catalog
@@ -29,20 +31,17 @@ spec:
       retries: 3
   upgrade:
     crds: CreateReplace
-  # TODO: images
-  # postRenderers:
-  #   - kustomize:
-  #       images:
-  #         - name: ""
-  #           newName: ""
-  #           newTag: ""
   values:
     gateway:
       routes:
-        - name:  demo
+        # DOMAIN_NAME must sit outside the public wildcard's subtree (*.${PUBLIC_DOMAIN_NAME}):
+        # Gateway API wildcards match any depth, so a name under it would also match the
+        # public listener and be served by the tunnel.
+        - name: demo
           kind: HTTPRoute
           hostnames:
-            - demo.k8s.orb.local
+            - demo.${DOMAIN_NAME}
+            - demo.${PUBLIC_DOMAIN_NAME}
           rules:
             - matches:
                 - path:
@@ -51,6 +50,10 @@ spec:
               backendRefs:
                 - name: demo-mke-demo-app
                   port: 8080
-          gateways:
-            - name: default-gateway
+          listeners:
+            - kind: ListenerSet
+              name: default-gateway-listeners
               namespace: kube-system
+            - kind: ListenerSet
+              name: public-gateway-listeners
+              namespace: cloudflare-system

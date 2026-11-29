@@ -153,20 +153,32 @@ env:
 # MARK: Routes
 
 gateway:
-  gateways: null
-  # routes:
-  #   - name:  mke-demo-app
-  #     kind: HTTPRoute
-  #     hostnames:
-  #       - mke-demo-app.local
-  #     rules:
-  #       - matches:
-  #           - path:
-  #               type: PathPrefix
-  #               value: /
-  #         backendRefs:
-  #           - name: mke-demo-app
-  #             port: 8080
-  #     gateways:
-  #       - name: envoy
-  #         namespace: kube-system
+  gateways: []
+  routes: []
+    # - name:  mke-demo-app
+    #   kind: HTTPRoute
+    #   hostnames:
+    #     - mke-demo-app.local
+    #   rules:
+    #     # HTTP -> HTTPS redirect in the same route: the header match is more specific than the
+    #     # catch-all rule below, so it wins only for plain-HTTP requests (Envoy sets X-Forwarded-Proto).
+    #     # Remove this rule if the gateway has no HTTP listener.
+    #     # - matches:
+    #     #     - headers:
+    #     #         - name: X-Forwarded-Proto
+    #     #           value: http
+    #     #   filters:
+    #     #     - type: RequestRedirect
+    #     #       requestRedirect:
+    #     #         scheme: https
+    #     #         statusCode: 301
+    #     - matches:
+    #         - path:
+    #             type: PathPrefix
+    #             value: /
+    #       backendRefs:
+    #         - name: mke-demo-app
+    #           port: 8080
+    #   listeners:
+    #     - name: default-gateway-listeners
+    #       namespace: kube-system
