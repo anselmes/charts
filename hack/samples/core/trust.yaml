@@ -49,5 +49,6 @@ spec:
               - key: kubernetes.io/metadata.name
                 operator: In
                 values:
+                  - cicd
                   - minio
                   - ucp
