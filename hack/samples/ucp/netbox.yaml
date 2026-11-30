@@ -277,7 +277,7 @@ spec:
             refreshInterval: 1h
             secretStoreRef:
               name: external-secrets-store-iam
-              kind: ClusterSecretStore
+              kind: SecretStore
             target:
               creationPolicy: Owner
               template:

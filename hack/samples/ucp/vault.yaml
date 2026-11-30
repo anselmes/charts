@@ -124,7 +124,7 @@ spec:
           refreshInterval: 1h
           secretStoreRef:
             name: external-secrets-store-iam
-            kind: ClusterSecretStore
+            kind: SecretStore
           data:
             - secretKey: client-secret
               remoteRef:
@@ -543,6 +543,14 @@ spec:
     secretStores:
       - kind: ClusterSecretStore
         name: external-secrets-store-vault
+        # Only these namespaces may use the store. Also scope the Vault `external-secrets` role policy to the
+        # paths they read (minio/*, cloudflare/*, netbird/*).
+        conditions: []
+          # - namespaces:
+          #     - operators
+          #     - cert-manager
+          #     - cloudflare-system
+          #     - netbird-system
         provider:
           vault:
             server: https://vault.ucp.svc.cluster.local:8200

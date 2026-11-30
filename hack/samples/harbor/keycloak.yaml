@@ -1,4 +1,9 @@
 ---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: iam
+---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -201,8 +206,8 @@ spec:
               kind: ListenerSet
               namespace: kube-system
 ---
-# Read-only access to the OIDC client secrets generated in `iam`, so apps in other
-# namespaces (ucp, minio) can sync them with an ExternalSecret instead of copying by hand.
+# Read-only access to the OIDC client secrets generated in `iam`: one namespaced SecretStore per consumer
+# namespace (minio, ucp), each limited to its own client secrets.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -232,9 +237,26 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
+    # One namespaced SecretStore per consumer, each able to read only the client secrets it needs.
+    # Needs the `minio` and `ucp` namespaces to exist before this release installs.
+    storeAccess:
+      - name: oidc-client-reader-minio
+        resourceNames:
+          - minio-oidc-client
+        serviceAccount:
+          name: oidc-client-reader
+          namespace: minio
+      - name: oidc-client-reader-ucp
+        resourceNames:
+          - netbox-oidc-client
+          - vault-oidc-client
+        serviceAccount:
+          name: oidc-client-reader
+          namespace: ucp
     secretStores:
-      - kind: ClusterSecretStore
+      - kind: SecretStore
         name: external-secrets-store-iam
+        namespace: minio
         provider:
           kubernetes:
             remoteNamespace: iam
@@ -243,43 +265,20 @@ spec:
                 type: ConfigMap
                 name: kube-root-ca.crt
                 key: ca.crt
-                namespace: iam
             auth:
               serviceAccount:
                 name: oidc-client-reader
-                namespace: iam
----
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: oidc-client-reader
-  namespace: iam
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: oidc-client-reader
-  namespace: iam
-rules:
-  - apiGroups: [""]
-    resources: [secrets]
-    # Add each new client's secret here.
-    verbs: [get, list, watch]
-    resourceNames:
-      - minio-oidc-client
-      - netbox-oidc-client
-      - vault-oidc-client
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: oidc-client-reader
-  namespace: iam
-subjects:
-  - kind: ServiceAccount
-    name: oidc-client-reader
-    namespace: iam
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: oidc-client-reader
+      - kind: SecretStore
+        name: external-secrets-store-iam
+        namespace: ucp
+        provider:
+          kubernetes:
+            remoteNamespace: iam
+            server:
+              caProvider:
+                type: ConfigMap
+                name: kube-root-ca.crt
+                key: ca.crt
+            auth:
+              serviceAccount:
+                name: oidc-client-reader
