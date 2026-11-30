@@ -485,7 +485,8 @@ spec:
                 - name: fleet-service
                   port: 8080
           listeners:
-            - name: default-gateway-listeners
+            - kind: ListenerSet
+              name: default-gateway-listeners
               namespace: kube-system
       policies:
         - name: fleet-backend-tls

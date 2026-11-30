@@ -87,6 +87,7 @@ spec:
               subGroups:
                 - name: netbox-admins
                 - name: vault-admins
+                # - name: semaphore-admins
                 - name: consoleAdmin
                   attributes:
                     policy:
@@ -253,6 +254,12 @@ spec:
         serviceAccount:
           name: oidc-client-reader
           namespace: ucp
+      - name: oidc-client-reader-cicd
+        resourceNames:
+          - semaphore-oidc-client
+        serviceAccount:
+          name: oidc-client-reader
+          namespace: cicd
     secretStores:
       - kind: SecretStore
         name: external-secrets-store-iam
@@ -271,6 +278,20 @@ spec:
       - kind: SecretStore
         name: external-secrets-store-iam
         namespace: ucp
+        provider:
+          kubernetes:
+            remoteNamespace: iam
+            server:
+              caProvider:
+                type: ConfigMap
+                name: kube-root-ca.crt
+                key: ca.crt
+            auth:
+              serviceAccount:
+                name: oidc-client-reader
+      - kind: SecretStore
+        name: external-secrets-store-iam
+        namespace: cicd
         provider:
           kubernetes:
             remoteNamespace: iam

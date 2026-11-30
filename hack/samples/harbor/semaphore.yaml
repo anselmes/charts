@@ -1,136 +1,74 @@
 ---
-# MARK: Secrets
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
-  name: semaphoreui-secrets
-  namespace: cicd
+  name: semaphore-oidc-client
+  namespace: iam
 spec:
   interval: 10m0s
-  releaseName: semaphoreui-secrets
+  releaseName: semaphore-oidc-client
   timeout: 15m0s
   dependsOn:
-    - name: external-secrets-operator
-      namespace: operators
+    - name: keycloak
+      namespace: iam
   chart:
     spec:
       interval: 5m
-      chart: eso
-      version: 2.15.0
+      chart: keycloak
+      version: 26.8.2
       sourceRef:
         kind: HelmRepository
         name: labsonline-catalog
         namespace: sre
   install:
+    crds: CreateReplace
     remediation:
       remediateLastFailure: true
       retries: 3
+  upgrade:
+    crds: CreateReplace
   values:
-    externalSecrets:
-      - kind: ExternalSecret
-        name: semaphore-secret
-        externalSecretSpec:
-          target:
-            creationPolicy: Orphan
-            immutable: true
-            template:
-              data:
-                fullname: Administrator
-                email: admin@${PUBLIC_DOMAIN_NAME}
-                password: "{{ .password }}"
-                username: admin
-          dataFrom:
-            - sourceRef:
-                generatorRef:
-                  apiVersion: generators.external-secrets.io/v1alpha1
-                  kind: ClusterGenerator
-                  name: password-generator
-      - kind: ExternalSecret
-        name: semaphore-token-secret
-        externalSecretSpec:
-          target:
-            creationPolicy: Orphan
-            immutable: true
-            template:
-              data:
-                token: "{{ .password }}"
-          dataFrom:
-            - sourceRef:
-                generatorRef:
-                  apiVersion: generators.external-secrets.io/v1alpha1
-                  kind: ClusterGenerator
-                  name: password-generator
-      - kind: ExternalSecret
-        name: semaphore-db-secret
-        externalSecretSpec:
-          target:
-            creationPolicy: Orphan
-            immutable: true
-          dataFrom:
-            - sourceRef:
-                generatorRef:
-                  apiVersion: generators.external-secrets.io/v1alpha1
-                  kind: ClusterGenerator
-                  name: password-generator
----
-# MARK: Database
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: semaphoreui-db
-  namespace: cicd
-spec:
-  interval: 10m0s
-  releaseName: semaphoreui-db
-  timeout: 15m0s
-  dependsOn:
-    - name: semaphoreui-secrets
-    - name: operator
-      namespace: operators
-  chart:
-    spec:
-      interval: 5m
-      chart: data
-      version: 1.0.1
-      sourceRef:
-        kind: HelmRepository
-        name: labsonline-catalog
-        namespace: sre
-  install:
-    remediation:
-      remediateLastFailure: true
-      retries: 3
-  values:
-    postgres:
+    keycloak:
+      enabled: false
+    secret:
       enabled: true
-      fullnameOverride: semaphore-db
-      finalizers:
-          - percona.com/delete-pvc
-          - percona.com/delete-ssl
-          - percona.com/delete-backups
-      users:
-        - name: semaphore
-          secretName: semaphore-db-secret
-          databases:
-            - semaphore
-      standby:
-        enabled: false
-      instances:
-        - name: semaphore-db
-          replicas: 1
-          dataVolumeClaimSpec:
-            accessModes:
-              - ReadWriteOnce
-            resources:
-              requests:
-                storage: 5Gi
-      proxy:
-        pgBouncer:
-          replicas: 0
-      secrets:
-        name: semaphore-db-secret
+      externalSecrets:
+        - kind: ExternalSecret
+          name: semaphore-oidc-client
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: "0"
+            target:
+              creationPolicy: Owner
+              template:
+                metadata:
+                  labels:
+                    operator.keycloak.org/kind: KeycloakOIDCClient
+                data:
+                  client-secret: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+    clients:
+      - type: KeycloakOIDCClient
+        name: semaphore
+        keycloakRef: keycloak
+        realmRef: ${KEYCLOAK_REALM_NAME}
+        client:
+          enabled: true
+          loginFlows:
+            - STANDARD
+          redirectUris:
+            - https://semaphore.${DOMAIN_NAME}/*
+          auth:
+            method: client-secret
+            secretRef:
+              name: semaphore-oidc-client
+              key: client-secret
 ---
-# MARK: Semaphore UI
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -141,10 +79,16 @@ spec:
   releaseName: semaphoreui
   timeout: 15m0s
   dependsOn:
-    - name: semaphoreui-secrets
-    - name: semaphoreui-db
-    - name: envoy
+    - name: gateway
       namespace: kube-system
+    - name: operator
+      namespace: operators
+    - name: semaphore-oidc-client
+      namespace: iam
+    - name: external-secrets-store-iam
+      namespace: iam
+    - name: trust
+      namespace: cert-manager
   chart:
     spec:
       interval: 5m
@@ -170,7 +114,7 @@ spec:
         usernameFromSecret: false
         username: semaphore
         passwordKey: password
-        existingSecret: semaphore-db-secret
+        existingSecret: semaphore-db-credentials
         host: semaphore-db-ha
         port: 5432
         name: semaphore
@@ -183,7 +127,146 @@ spec:
         enabled: true
       admin:
         create: true
-        existingSecret: semaphore-secret
+        existingSecret: semaphore-credentials
+      # Semaphore only reads OIDC providers from config.json, and the chart cannot put a secret into its own copy.
+      # The semaphore-config secret below holds a complete config.json, including the client secret, and the server
+      # is pointed at it with SEMAPHORE_CONFIG_PATH. The chart's /etc/semaphore config stays for the admin init step.
+      # The root CA behind the gateway certificate (core/trust.yaml) is added to Go's trust store with SSL_CERT_FILE,
+      # so the provider discovery against https://iam.${DOMAIN_NAME} verifies. Go still loads the system roots.
+      extraEnvVariables:
+        SEMAPHORE_CONFIG_PATH: /etc/semaphore-config
+        SSL_CERT_FILE: /etc/semaphore-ca/ca.crt
+      extraVolumes:
+        - name: semaphore-config
+          secret:
+            secretName: semaphore-config
+        - name: semaphore-ca
+          secret:
+            secretName: ca-issuer
+      extraVolumeMounts:
+        - name: semaphore-config
+          mountPath: /etc/semaphore-config
+          readOnly: true
+        - name: semaphore-ca
+          mountPath: /etc/semaphore-ca
+          readOnly: true
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: semaphore-credentials
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  fullname: Administrator
+                  email: admin@${PUBLIC_DOMAIN_NAME}
+                  # The chart's init container inlines this into a shell script, so keep it free of `$`, `@` and similar.
+                  password: '{{ regexReplaceAll "[^A-Za-z0-9]" .password "" }}'
+                  # Not `admin`: Keycloak's `admin` user would collide with it on its first OIDC login.
+                  username: root
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+        - kind: ExternalSecret
+          name: semaphore-token-secret
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  token: "{{ .uuid }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: uuid-generator
+        # config.json with the OIDC provider. The client secret is read from the one generated in `iam`
+        # (see semaphore-oidc-client above) through the namespaced SecretStore.
+        - kind: ExternalSecret
+          name: semaphore-config
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: external-secrets-store-iam
+              kind: SecretStore
+            target:
+              creationPolicy: Owner
+              template:
+                data:
+                  config.json: |
+                    {
+                      "ssh_config_path": "~/.ssh/config",
+                      "billing_enabled": true,
+                      "oidc_providers": {
+                        "keycloak": {
+                          "display_name": "Keycloak",
+                          "provider_url": "https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}",
+                          "redirect_url": "https://semaphore.${DOMAIN_NAME}/api/auth/oidc/keycloak/redirect",
+                          "client_id": "semaphore",
+                          "client_secret": "{{ .client_secret }}",
+                          "username_claim": "preferred_username",
+                          "name_claim": "preferred_username",
+                          "email_claim": "email"
+                        }
+                      }
+                    }
+            data:
+              - secretKey: client_secret
+                remoteRef:
+                  key: semaphore-oidc-client
+                  property: client-secret
+        - kind: ExternalSecret
+          name: semaphore-db-credentials
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            # Generate the password once. The Percona operator adds connection fields (host, uri, verifier) to this
+            # secret, so it must not be `immutable`, and a refresh would regenerate the password under the operator.
+            refreshInterval: "0"
+            target:
+              creationPolicy: Orphan
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+    data:
+      postgres:
+        enabled: true
+        # Named explicitly so the operator sets the role password from the same secret the app reads
+        # (semaphoreui.database.existingSecret), whatever the chart's default is.
+        users:
+          - name: semaphore
+            secretName: semaphore-db-credentials
+            databases:
+              - semaphore
+        secrets:
+          name: semaphore-db-credentials
+        standby:
+          enabled: false
+        instances:
+          - name: semaphore-db
+            replicas: 1
+            dataVolumeClaimSpec:
+              accessModes:
+                - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 5Gi
+        proxy:
+          pgBouncer:
+            replicas: 0
     gateway:
       enabled: true
       routes:
@@ -192,13 +275,10 @@ spec:
           hostnames:
             - semaphore.${DOMAIN_NAME}
           rules:
-            - matches:
-                - path:
-                    type: PathPrefix
-                    value: /
-              backendRefs:
+            - backendRefs:
                 - name: semaphoreui
                   port: 3000
-          gateways:
-            - name: default-gateway
+          listeners:
+            - kind: ListenerSet
+              name: default-gateway-listeners
               namespace: kube-system
