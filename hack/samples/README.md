@@ -100,6 +100,7 @@ is generated in `iam` and synced into the application's namespace by a ClusterSe
 | ----------- | ----------------------- | ------------------------ | ----------------------------------- |
 | Vault       | `ucp/vault.yaml`        | `vault-keycloak-client`  | `vault-oidc-client` in `ucp`        |
 | MinIO       | `optional/minio.yaml`   | `minio-keycloak-client`  | `minio-oidc-client` in `minio`      |
+| NetBox      | `ucp/netbox.yaml`       | `netbox-oidc-client`     | `netbox-oidc-credential` in `ucp`   |
 
 `harbor/keycloak.yaml` also creates the `external-secrets-store-iam` store and the read-only
 `oidc-client-reader` RBAC. The Role names each readable Secret, so add the Secret of any new client to
@@ -110,16 +111,19 @@ realm exist, and the Vault release depends on `vault-keycloak-client`, so apply
 #### Vault group mapping
 
 Vault has two OIDC roles. The `default` role lets any realm user sign in with the `default` policy
-only. The `admin` role accepts only users whose `groups` claim contains `vault-admins` and grants
-the `superuser` policy. The realm import creates the `vault-admins` group, but only when it creates
-a new realm. Keycloak must also emit the `groups` claim. `KeycloakOIDCClient` has no client-scope or
-mapper fields, so do this once in the admin console of the realm:
+only. The `admin` role accepts only users whose `groups` claim contains `admins` or `vault-admins`
+and grants the `superuser` policy. The realm import creates both groups (`vault-admins` is a
+subgroup of `admins`), but only when it creates a new realm. Keycloak must also emit the `groups`
+claim. `KeycloakOIDCClient` has no client-scope or mapper fields, so do this once in the admin
+console of the realm:
 
 1. Under Client scopes, create a scope `groups` of type Default. Add a mapper of type Group
    Membership with token claim name `groups` and full group path turned off, adding the claim to
    the ID token and to userinfo.
 2. Under Clients, open `vault`, then Client scopes, and add `groups` as a Default scope.
-3. Under Groups, add your users to `vault-admins`.
+3. Under Groups, add your users to `admins`, which grants admin on Vault and NetBox at once, or to
+   `vault-admins` for Vault only. MinIO needs `admins/consoleAdmin` on top (see MinIO policy
+   mapping).
 
 Then sign in with the `admin` role:
 
@@ -127,21 +131,48 @@ Then sign in with the `admin` role:
 bao login -method=oidc role=admin
 ```
 
+#### NetBox superuser mapping
+
+NetBox's OIDC login (python-social-auth) has no group mapping of its own, so `ucp/netbox.yaml` adds
+a last pipeline step, `netbox_sso.set_admin_from_groups`, from a small ConfigMap on `PYTHONPATH`. On
+every login it sets superuser for members of the `admins` or `netbox-admins` groups and clears it
+for everyone else. The realm import creates the group, but only when it creates a new realm. Keycloak
+must emit the `groups` claim in userinfo, which reuses the `groups` scope from the Vault section:
+
+1. Create the `groups` scope and its Group Membership mapper as in step 1 of the Vault section, if
+   it does not exist yet. Under Clients, open `netbox`, then Client scopes, and add `groups` as a
+   Default scope.
+2. Under Groups, create `netbox-admins` as a subgroup of `admins` if the realm already existed, and
+   add your users to `admins` or `netbox-admins`.
+
+A user whose token has no `groups` claim loses superuser on the next login, so check the claim under
+Clients, `netbox`, Client scopes, Evaluate after recreating the client.
+
 #### MinIO policy mapping
 
 MinIO reads the policy names of a user from the `policy` claim of the token. A user without that
-claim cannot sign in. The realm import creates a group `consoleAdmin`, which is the name of the
-built-in MinIO administrator policy, so the group name becomes the policy name. Keycloak must emit
-the claim, which again takes a one-time step in the realm's admin console:
+claim cannot sign in. The claim comes from a `policy` group attribute, whose values are built-in
+MinIO policy names. The realm import sets it: `admins/consoleAdmin` carries `consoleAdmin`, so only
+its members are MinIO administrators. The attribute is not on `admins` itself, because subgroups
+inherit a parent's attributes and members of `vault-admins` and `netbox-admins` would become MinIO
+administrators too. A member of `admins` therefore needs `admins/consoleAdmin` as well for MinIO.
+`users` carries
+`consolereadonly` and `readonly`, so every member of it or of a subgroup can browse and read, and
+`users/devs/readwrite` adds `readwrite`. Keycloak must emit the claim, which again takes a one-time
+step in the realm's admin console:
 
 1. Under Clients, open `minio`, then Client scopes, then `minio-dedicated`, and add a mapper by
-   configuration of type Group Membership. Set the token claim name to `policy`, turn full group
-   path off, and add the claim to the ID token and to userinfo. The `groups` scope that Vault uses
-   does not help here, because it emits a claim named `groups`, not `policy`.
-2. Under Groups, add your users to `consoleAdmin`. For other access levels, create groups named
-   after other built-in policies, such as `consolereadonly` (browse buckets in the Console),
-   `readonly` or `readwrite`. Policy names are case-sensitive: check the exact spelling under
-   Access, IAM Policies in the MinIO Console.
+   configuration of type User Attribute. Set the user attribute and the token claim name to
+   `policy`, turn Multivalued and Aggregate attribute values on, and add the claim to the ID token
+   and to userinfo. Aggregation is what includes the attribute of the groups and of their parent
+   groups. The `groups` scope that Vault uses does not help here, because it emits a claim named
+   `groups`, not `policy`.
+2. Under Groups, add your users to `admins/consoleAdmin`. For other access levels, add them to
+   `users` or one of its subgroups (read-only), or to `users/devs/readwrite` (adds write). Policy
+   names are case-sensitive: check the exact spelling under Access, IAM Policies in the MinIO
+   Console. On a realm that already existed, set the `policy` attribute on
+   `admins/consoleAdmin` (`consoleAdmin`), `users` (`consolereadonly` and `readonly`) and
+   `users/devs/readwrite` (`readwrite`) by hand, and leave `admins` without the attribute.
 3. Check the result under Clients, `minio`, Client scopes, Evaluate. Pick a user and open the
    generated ID token: it must contain `"policy": ["consoleAdmin"]`.
 
@@ -334,8 +365,8 @@ The operator reads the AIStor license from its own namespace, so `minio-license`
 and must be `SecretSynced` there. Without it the operator logs `error checking license` and never
 reconciles the ObjectStore. The `minio` client should report no errors.
 
-To sign in through Keycloak, add the `policy` claim mapper and the `consoleAdmin` group membership
-described under Identity Services (MinIO policy mapping). The Console login page then offers a
+To sign in through Keycloak, add the `policy` claim mapper and the `admins/consoleAdmin` group
+membership described under Identity Services (MinIO policy mapping). The Console login page then offers a
 Keycloak sign-in.
 
 ### Other
