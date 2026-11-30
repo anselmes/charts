@@ -294,8 +294,8 @@ spec:
                 - name: "{{ .Release.Name }}"
                   port: 443
           listeners:
-            - name: default-gateway-listeners
-              kind: ListenerSet
+            - kind: ListenerSet
+              name: default-gateway-listeners
               namespace: kube-system
         - name: minio-console-http-route
           kind: HTTPRoute
@@ -310,8 +310,8 @@ spec:
                 - name: "{{ .Release.Name }}-console"
                   port: 9443
           listeners:
-            - name: default-gateway-listeners
-              kind: ListenerSet
+            - kind: ListenerSet
+              name: default-gateway-listeners
               namespace: kube-system
       policies:
         - name: minio-api-backend-tls
