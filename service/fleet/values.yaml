@@ -210,61 +210,136 @@ fleet:
   #       name: secret-name
   #       key: secret-key-name
 
+# MARK: - External Secret
+
+secret:
+  enabled: false
+  generators: []
+    # - kind: Password
+    #   name: fleet-password-generator
+    #   generator:
+    #     passwordSpec:
+    #       length: 42
+    #       digits: 5
+    #       symbols: 5
+    #       symbolCharacters: -_$@
+    #       noUpper: false
+    #       allowRepeat: true
+    #       secretKeys:
+    #         - heartbeat
+    #         - monitor
+    #         - operator
+    #         - orchestrator
+    #         - password
+    #         - pmmservertoken
+    #         - replication
+    #         - root
+    #         - xtrabackup
+  externalSecrets:
+    - kind: ExternalSecret
+      name: fleet-cache-secret
+      hook: pre-install,pre-upgrade
+      # Must run before fleet-db-bootstrap (hook weight 0) but after the resource-creator service account (-5).
+      hookWeight: -4
+      externalSecretSpec:
+        refreshPolicy: CreatedOnce
+        target:
+          creationPolicy: Orphan
+          immutable: true
+          template:
+            data:
+              password: "{{ .password }}"
+        dataFrom:
+          - sourceRef:
+              generatorRef:
+                apiVersion: generators.external-secrets.io/v1alpha1
+                kind: Password
+                name: fleet-password-generator
+    - kind: ExternalSecret
+      name: fleet-db-secret
+      hook: pre-install,pre-upgrade
+      # Must run before fleet-db-bootstrap (hook weight 0) but after the resource-creator service account (-5).
+      hookWeight: -4
+      externalSecretSpec:
+        refreshPolicy: CreatedOnce
+        target:
+          creationPolicy: Orphan
+          immutable: true
+          template:
+            data:
+              fleet: "{{ .password }}"
+              heartbeat: "{{ .heartbeat }}"
+              monitor: "{{ .monitor }}"
+              operator: "{{ .operator }}"
+              orchestrator: "{{ .orchestrator }}"
+              pmmservertoken: "{{ .pmmservertoken }}"
+              replication: "{{ .replication }}"
+              root: "{{ .root }}"
+              xtrabackup: "{{ .xtrabackup }}"
+        dataFrom:
+          - sourceRef:
+              generatorRef:
+                apiVersion: generators.external-secrets.io/v1alpha1
+                kind: Password
+                name: fleet-password-generator
+
+data:
+  enabled: false
+
+  # MARK: - Redis
+
+  redis:
+    enabled: true
+    redisStandalone:
+      name: fleet-cache
+      maxMemoryPercentOfLimit: 90
+      redisSecret:
+        secretName: fleet-cache-secret
+        secretKey: password
+
+  # MARK: MySQL
+
+  mysql:
+    enabled: true
+    fullnameOverride: fleet-db
+    # checkov:skip=CKV_SECRET_6
+    secretsName: fleet-db-secret
+    updateStrategy: RollingUpdate
+    mysql:
+      clusterType: async
+      size: 3
+    backup:
+      enabled: true
+
 # MARK: - Cert Manager
 
 ca:
   enabled: false
-  certificates:
-    - name: fleet
-      dns:
-        name: fleet-service
-        aliases:
-          - fleet-service
-          - fleet-service.fleetdm
-          - fleet-service.fleetdm.svc
-          - fleet-service.fleetdm.svc.cluster.local
-      issuerRef:
-        name: fleet-ca-issuer
-  issuers:
-    - name: fleet-ca-issuer
-      selfSigned: true
-      secret:
-        create: false
+  issuers: []
+    # - name: fleet-ca-issuer
+    #   selfSigned: true
+    #   secret:
+    #     create: false
+  certificates: []
+    # - name: fleet
+    #   dns:
+    #     name: fleet-service
+    #     aliases:
+    #       - fleet-service
+    #       - fleet-service.fleetdm
+    #       - fleet-service.fleetdm.svc
+    #       - fleet-service.fleetdm.svc.cluster.local
+    #   issuerRef:
+    #     name: fleet-ca-issuer
 
 # MARK: - Gateway
 
 gateway:
   enabled: false
-  routes:
-    - name: fleet-http-route
-      kind: HTTPRoute
-      hostnames:
-        - fleet.local
-      rules:
-        - matches:
-            - path:
-                type: PathPrefix
-                value: /
-          backendRefs:
-            - name: fleet-service
-              port: 8080
-        - filters:
-            - type: RequestRedirect
-              requestRedirect:
-                scheme: https
-                statusCode: 301
-      gateways:
-        - name: fleet-gateway
   gateways: []
     # - name: fleet-gateway
     #   className: envoy
     #   listeners:
-    #     - name: http
-    #       port: 80
-    #       protocol: HTTP
-    #       allowedRoutes:
-    #         namespaces:
-    #           from: Same
     #     - name: https
     #       port: 443
     #       protocol: HTTPS
@@ -278,3 +353,38 @@ gateway:
     #           - name: fleet-gw-cert
     #             issuer: fleet-ca-issuer
     #             type: Issuer
+  routes:
+    - name: fleet-http-route
+      kind: HTTPRoute
+      hostnames:
+        - fleet.local
+      rules:
+        # HTTP -> HTTPS redirect in the same route: the header match is more specific than the
+        # catch-all rule below, so it wins only for plain-HTTP requests (Envoy sets X-Forwarded-Proto).
+        # Remove this rule if the gateway has no HTTP listener.
+        # - matches:
+        #     - headers:
+        #         - name: X-Forwarded-Proto
+        #           value: http
+        #   filters:
+        #     - type: RequestRedirect
+        #       requestRedirect:
+        #         scheme: https
+        #         statusCode: 301
+        - backendRefs:
+            - name: fleet-service
+              port: 8080
+      listeners:
+        - name: fleet-gateway
+  policies: []
+    # - name: fleet-backend-tls
+    #   validation:
+    #     hostname: fleet-service.fleetdm.svc.cluster.local
+    #     caCertificateRefs:
+    #       - group: ""
+    #         kind: Secret
+    #         name: fleet-tls
+    #   targetRefs:
+    #     - group: ""
+    #       kind: Service
+    #       name: fleet-service
