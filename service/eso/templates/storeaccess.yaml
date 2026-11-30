@@ -1,0 +1,49 @@
+{{- range $i, $access := .Values.storeAccess }}
+{{- $roleNamespace := $access.namespace | default $.Release.Namespace }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $access.serviceAccount.name }}
+  namespace: {{ $access.serviceAccount.namespace }}
+  labels:
+    {{- include "eso.labels" $ | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $access.name }}
+  namespace: {{ $roleNamespace }}
+  labels:
+    {{- include "eso.labels" $ | nindent 4 }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    {{- with $access.resourceNames }}
+    resourceNames:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    verbs:
+      - get
+      {{- if not $access.resourceNames }}
+      - list
+      {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $access.name }}
+  namespace: {{ $roleNamespace }}
+  labels:
+    {{- include "eso.labels" $ | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $access.serviceAccount.name }}
+    namespace: {{ $access.serviceAccount.namespace }}
+roleRef:
+  kind: Role
+  name: {{ $access.name }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}

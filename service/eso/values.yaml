@@ -80,6 +80,20 @@ pushSecrets: []
 # -- Deprecated misspelling of `pushSecrets`, still accepted (entries of both lists are applied). Use `pushSecrets`.
 pushSercrets: []
 
+# MARK: - Store Access
+
+# Read-only access for a namespaced SecretStore (Kubernetes provider) in another namespace.
+# Creates the service account (in `serviceAccount.namespace`) and a Role + RoleBinding (in `namespace`,
+# default: the release namespace) that allow it to read only the listed secrets.
+storeAccess: []
+  # - name: fleet-minio-reader
+  #   # namespace: minio  # where the secrets live
+  #   resourceNames:
+  #     - fleet-minio-secret
+  #   serviceAccount:
+  #     name: fleet-minio-reader
+  #     namespace: fleetdm
+
 # MARK: - External Secret
 
 externalSecrets: []
@@ -141,6 +155,10 @@ externalSecrets: []
 secretStores:
   - # kind: ClusterSecretStore
     # name: my-secret-store
+    # # ClusterSecretStore only: limit which namespaces may reference the store.
+    # conditions:
+    #   - namespaces:
+    #       - my-namespace
     provider: {}
       # vault:
       #   server: http://vault.default.svc.cluster.local:8200
