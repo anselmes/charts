@@ -11,6 +11,8 @@ spec:
   dependsOn:
     - name: keycloak
       namespace: iam
+    - name: external-secrets-generator
+      namespace: sre
   chart:
     spec:
       interval: 5m
