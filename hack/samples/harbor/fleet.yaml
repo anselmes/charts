@@ -1,17 +1,21 @@
 ---
-# MARK: Secrets
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fleetdm
+---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
-  name: fleet-secrets
-  namespace: fleetdm
+  name: fleet-credentials
+  namespace: minio
 spec:
   interval: 10m0s
-  releaseName: fleet-secrets
+  releaseName: fleet-credentials
   timeout: 15m0s
   dependsOn:
-    - name: external-secrets-operator
-      namespace: operators
+    - name: external-secrets-generator
+      namespace: sre
   chart:
     spec:
       interval: 5m
@@ -28,7 +32,6 @@ spec:
   values:
     externalSecrets:
       - name: fleet-minio-secret
-        namespace: minio
         externalSecretSpec:
           refreshPolicy: CreatedOnce
           target:
@@ -43,88 +46,45 @@ spec:
                   apiVersion: generators.external-secrets.io/v1alpha1
                   kind: ClusterGenerator
                   name: password-generator
-      - name: fleet-cache-secret
-        externalSecretSpec:
-          refreshPolicy: CreatedOnce
-          target:
-            creationPolicy: Orphan
-            immutable: true
-            template:
-              data:
-                password: "{{ .password }}"
-          dataFrom:
-            - sourceRef:
-                generatorRef:
-                  apiVersion: generators.external-secrets.io/v1alpha1
-                  kind: Password
-                  name: fleet-password-generator
-      - name: fleet-db-secret
-        externalSecretSpec:
-          refreshPolicy: CreatedOnce
-          target:
-            creationPolicy: Orphan
-            immutable: true
-            template:
-              data:
-                fleet: "{{ .password }}"
-                heartbeat: "{{ .heartbeat }}"
-                monitor: "{{ .monitor }}"
-                operator: "{{ .operator }}"
-                orchestrator: "{{ .orchestrator }}"
-                pmmservertoken: "{{ .pmmservertoken }}"
-                replication: "{{ .replication }}"
-                root: "{{ .root }}"
-                xtrabackup: "{{ .xtrabackup }}"
-          dataFrom:
-            - sourceRef:
-                generatorRef:
-                  apiVersion: generators.external-secrets.io/v1alpha1
-                  kind: Password
-                  name: fleet-password-generator
-    pushSecrets:
       - name: fleet-minio-secret
-        namespace: minio
-        secretName: fleet-minio-secret
-        secretStoreRefs:
-          - name: minio-adminjob-secret-store
-            kind: ClusterSecretStore
-        data:
-          - match:
-              secretKey: PASSWORD
+        namespace: fleetdm
+        hook: post-install,post-upgrade
+        externalSecretSpec:
+          refreshInterval: 1h
+          secretStoreRef:
+            name: fleet-minio-secret-store
+            kind: SecretStore
+          target:
+            creationPolicy: Owner
+          data:
+            - secretKey: PASSWORD
               remoteRef:
-                remoteKey: fleet-minio-secret
+                key: fleet-minio-secret
                 property: PASSWORD
-            metadata:
-              apiVersion: kubernetes.external-secrets.io/v1alpha1
-              kind: PushSecretMetadata
-              spec:
-                sourceMergePolicy: Replace
-                remoteNamespace: fleetdm
-    generators:
-      - kind: Password
-        name: fleet-password-generator
-        generator:
-          passwordSpec:
-            length: 42
-            digits: 5
-            symbols: 5
-            symbolCharacters: -_$@
-            noUpper: false
-            allowRepeat: true
-            secretKeys:
-              - heartbeat
-              - monitor
-              - operator
-              - orchestrator
-              - password
-              - pmmservertoken
-              - replication
-              - root
-              - xtrabackup
-    eso:
-      enabled: false
+    # fleetdm pulls the password from minio with a namespaced SecretStore that can read only this secret.
+    storeAccess:
+      - name: fleet-minio-reader
+        resourceNames:
+          - fleet-minio-secret
+        serviceAccount:
+          name: fleet-minio-reader
+          namespace: fleetdm
+    secretStores:
+      - kind: SecretStore
+        name: fleet-minio-secret-store
+        namespace: fleetdm
+        provider:
+          kubernetes:
+            remoteNamespace: minio
+            server:
+              caProvider:
+                type: ConfigMap
+                name: kube-root-ca.crt
+                key: ca.crt
+            auth:
+              serviceAccount:
+                name: fleet-minio-reader
 ---
-# MARK: Object Store
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -135,13 +95,16 @@ spec:
   releaseName: fleet-object-store
   timeout: 15m0s
   dependsOn:
-    - name: external-secrets-operator
+    - name: minio
+      namespace: minio
+    - name: minio-operator
       namespace: operators
+    - name: fleet-credentials
   chart:
     spec:
       interval: 5m
       chart: aistor
-      version: 1.0.2
+      version: 1.2.0
       sourceRef:
         kind: HelmRepository
         name: labsonline-catalog
@@ -151,22 +114,22 @@ spec:
       remediateLastFailure: true
       retries: 3
   values:
-    adminJob:
+    job:
       enabled: true
       name: create-fleet-bucket-job
       commands:
-        - name: create-versioned-bucket
+        - name: create-carving-bucket
           command:
             - mc
             - mb
             - --with-versioning
-            - myminio/fleet/carving
-        - name: create-versioned-bucket
+            - myminio/fleet-carving
+        - name: create-software-installers-bucket
           command:
             - mc
             - mb
             - --with-versioning
-            - myminio/fleet/software-installers
+            - myminio/fleet-software-installers
         - name: add-fleet-user
           op: admin/user/add
           args:
@@ -215,8 +178,10 @@ spec:
                 "Effect": "Allow",
                 "Action": ["s3:*"],
                 "Resource": [
-                  "arn:aws:s3:::fleet",
-                  "arn:aws:s3:::fleet/*"
+                  "arn:aws:s3:::fleet-carving",
+                  "arn:aws:s3:::fleet-carving/*",
+                  "arn:aws:s3:::fleet-software-installers",
+                  "arn:aws:s3:::fleet-software-installers/*"
                 ]
               }
             ]
@@ -228,91 +193,6 @@ spec:
           policies:
             - consoleAdmin
 ---
-# MARK: Cache
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: fleet-cache
-  namespace: fleetdm
-spec:
-  interval: 10m0s
-  releaseName: fleet-cache
-  timeout: 15m0s
-  dependsOn:
-    - name: fleet-secrets
-    - name: operator
-      namespace: operators
-  chart:
-    spec:
-      interval: 5m
-      chart: data
-      version: 1.0.1
-      sourceRef:
-        kind: HelmRepository
-        name: labsonline-catalog
-        namespace: sre
-  install:
-    remediation:
-      remediateLastFailure: true
-      retries: 3
-  values:
-    redis:
-      enabled: true
-      redisStandalone:
-        name: fleet-cache
-        maxMemoryPercentOfLimit: 90
-        redisSecret:
-          secretName: fleet-cache-secret
-          secretKey: password
----
-# MARK: Database
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: fleet-db
-  namespace: fleetdm
-spec:
-  interval: 10m0s
-  releaseName: fleet-db
-  timeout: 15m0s
-  dependsOn:
-    - name: fleet-secrets
-    - name: operator
-      namespace: operators
-  chart:
-    spec:
-      interval: 5m
-      chart: data
-      version: 1.0.1
-      sourceRef:
-        kind: HelmRepository
-        name: labsonline-catalog
-        namespace: sre
-  install:
-    remediation:
-      remediateLastFailure: true
-      retries: 3
-  values:
-    mysql:
-      enabled: true
-      fullnameOverride: fleet-db
-      # checkov:skip=CKV_SECRET_6
-      secretsName: fleet-db-secret
-      updateStrategy: RollingUpdate
-      mysql:
-        clusterType: async
-        size: 1
-      proxy:
-        haproxy:
-          enabled: false
-      backup:
-        enabled: false
-      unsafeFlags:
-        mysqlSize: true
-        orchestrator: true
-        proxy: true
----
-# MARK: Fleet
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -323,19 +203,19 @@ spec:
   releaseName: fleet
   timeout: 15m0s
   dependsOn:
-    - name: fleet-secrets
-    - name: fleet-db
     - name: cert-manager
       namespace: cert-manager
-    - name: envoy
-      namespace: kube-system
     - name: fleet-object-store
       namespace: minio
+    - name: gateway
+      namespace: kube-system
+    - name: operator
+      namespace: operators
   chart:
     spec:
       interval: 5m
       chart: fleet
-      version: 7.0.15
+      version: 7.0.34
       sourceRef:
         kind: HelmRepository
         name: labsonline-catalog
@@ -344,6 +224,35 @@ spec:
     remediation:
       remediateLastFailure: true
       retries: 3
+  # Create the database and cache as pre-install hooks, after the ExternalSecrets (weight -4) and before
+  # fleet-db-bootstrap (weight 0), which needs the database. pre-install only: a pre-upgrade hook would
+  # delete and recreate the database on every upgrade. Hook resources are not tracked by the release, so
+  # later changes to these values do not update the running database.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: PerconaServerMySQL
+            patch: |
+              apiVersion: ps.percona.com/v1
+              kind: PerconaServerMySQL
+              metadata:
+                name: not-important
+                annotations:
+                  helm.sh/hook: pre-install
+                  helm.sh/hook-weight: "-3"
+                  helm.sh/hook-delete-policy: hook-failed
+          - target:
+              kind: Redis
+            patch: |
+              apiVersion: redis.redis.opstreelabs.in/v1beta2
+              kind: Redis
+              metadata:
+                name: not-important
+                annotations:
+                  helm.sh/hook: pre-install
+                  helm.sh/hook-weight: "-3"
+                  helm.sh/hook-delete-policy: hook-failed
   values:
     fleet:
       hostName: fleet.${DOMAIN_NAME}
@@ -352,27 +261,41 @@ spec:
         secretName: fleet-minio-secret
         tls:
           enabled: true
+        # MinIO's operator-issued certificate is signed by the cluster CA, which every namespace has as the
+        # `kube-root-ca.crt` ConfigMap. additionalCAs cannot mount it (dots are invalid in its volume name),
+        # so mount it directly and add the directory to Go's trust search path (SSL_CERT_DIR keeps the
+        # system bundle).
+        extraVolumes:
+          - name: cluster-ca
+            configMap:
+              name: kube-root-ca.crt
+        extraVolumeMounts:
+          - name: cluster-ca
+            mountPath: /cluster-ca
+            readOnly: true
         carving:
           s3:
             accessKeyID: fleet
-            bucketName: fleet/carving
+            bucketName: fleet-carving
             endpointURL: https://minio-hl.minio.svc.cluster.local:9000
-            forceS3PathStyle: false
+            forceS3PathStyle: true
             region: ${MINIO_SITE_REGION}
             secretKey: PASSWORD
             stsAssumeRoleARN: ""
         softwareInstallers:
           s3:
             accessKeyID: fleet
-            bucketName: fleet/software-installers
+            bucketName: fleet-software-installers
             endpointURL: https://minio-hl.minio.svc.cluster.local:9000
-            forceS3PathStyle: false
+            forceS3PathStyle: true
             region: ${MINIO_SITE_REGION}
             secretKey: PASSWORD
             stsAssumeRoleARN: ""
         # license:
         #   secretName: fleet-license
         #   licenseKey: license-key
+      environments:
+        SSL_CERT_DIR: /etc/ssl/certs:/cluster-ca
       database:
         secretName: fleet-db-secret
         address: fleet-db-mysql:3306
@@ -388,14 +311,168 @@ spec:
         secretName: fleet-cache-secret
         # checkov:skip=CKV_SECRET_6
         passwordKey: password
-    # FIXME: cert-manager
+    secret:
+      enabled: true
+      externalSecrets:
+        # - kind: ExternalSecret
+        #   name: fleet-license
+        #   hook: pre-install,pre-upgrade
+        #   externalSecretSpec:
+        #     refreshInterval: 1m
+        #     secretStoreRef:
+        #       name: external-secrets-store-vault
+        #       kind: ClusterSecretStore
+        #     data:
+        #       - secretKey: license-key
+        #         remoteRef:
+        #           key: fleet/license
+        #           property: key
+        - kind: ExternalSecret
+          name: fleet-cache-secret
+          hook: pre-install,pre-upgrade
+          # Must run before fleet-db-bootstrap (hook weight 0) but after the resource-creator service account (-5).
+          hookWeight: -4
+          externalSecretSpec:
+            refreshPolicy: CreatedOnce
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  password: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+        - kind: ExternalSecret
+          name: fleet-db-secret
+          hook: pre-install,pre-upgrade
+          # Must run before fleet-db-bootstrap (hook weight 0) but after the resource-creator service account (-5).
+          hookWeight: -4
+          externalSecretSpec:
+            refreshPolicy: CreatedOnce
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  fleet: "{{ .password }}"
+                  heartbeat: "{{ .heartbeat }}"
+                  monitor: "{{ .monitor }}"
+                  operator: "{{ .operator }}"
+                  orchestrator: "{{ .orchestrator }}"
+                  pmmservertoken: "{{ .pmmservertoken }}"
+                  replication: "{{ .replication }}"
+                  root: "{{ .root }}"
+                  xtrabackup: "{{ .xtrabackup }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+                rewrite:
+                  - regexp:
+                      source: "^password$"
+                      target: heartbeat
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+                rewrite:
+                  - regexp:
+                      source: "^password$"
+                      target: monitor
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+                rewrite:
+                  - regexp:
+                      source: "^password$"
+                      target: operator
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+                rewrite:
+                  - regexp:
+                      source: "^password$"
+                      target: orchestrator
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+                rewrite:
+                  - regexp:
+                      source: "^password$"
+                      target: pmmservertoken
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+                rewrite:
+                  - regexp:
+                      source: "^password$"
+                      target: replication
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+                rewrite:
+                  - regexp:
+                      source: "^password$"
+                      target: root
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+                rewrite:
+                  - regexp:
+                      source: "^password$"
+                      target: xtrabackup
+    data:
+      enabled: true
+      mysql:
+        fullnameOverride: fleet-db
+        # checkov:skip=CKV_SECRET_6
+        secretsName: fleet-db-secret
+        unsafeFlags:
+          mysqlSize: true
+          orchestrator: true
+        mysql:
+          clusterType: async
+          size: 1
+        proxy:
+          haproxy:
+            enabled: false
     ca:
       enabled: true
-      issuers:
-        - name: fleet-ca-issuer
-          selfSigned: true
-          secret:
-            create: false
+      certificates:
+        - name: fleet
+          dns:
+            name: fleet-service
+            aliases:
+              - fleet-service
+              - fleet-service.fleetdm
+              - fleet-service.fleetdm.svc
+              - fleet-service.fleetdm.svc.cluster.local
+          issuerRef:
+            name: ca-issuer
     gateway:
       enabled: true
       routes:
@@ -404,15 +481,11 @@ spec:
           hostnames:
             - fleet.${DOMAIN_NAME}
           rules:
-            - matches:
-                - path:
-                    type: PathPrefix
-                    value: /
-              backendRefs:
+            - backendRefs:
                 - name: fleet-service
                   port: 8080
-          gateways:
-            - name: default-gateway
+          listeners:
+            - name: default-gateway-listeners
               namespace: kube-system
       policies:
         - name: fleet-backend-tls
