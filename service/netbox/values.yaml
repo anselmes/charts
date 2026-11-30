@@ -397,72 +397,105 @@ netbox:
       #   subPath: kv_ca
       #   readOnly: true
 
-# data:
+# MARK: - External Secret
 
-#   # MARK: - Postgres
+secret:
+  enabled: false
 
-#   postgres:
-#     enabled: false
-#     postgresVersion: 17
-#     finalizers:
-#       - percona.com/delete-pvc
-#       - percona.com/delete-ssl
-#       - percona.com/delete-backups
-#     instances:
-#       - name: msr
-#         replicas: 3
-#         dataVolumeClaimSpec:
-#           storageClassName: ""
-#           resources:
-#             requests:
-#               storage: 1Gi
-#     proxy:
-#       pgBouncer:
-#         replicas: 2
-#     backups:
-#       enabled: false
-#       trackLatestRestorableTime: true
+  generators: []
+    # - kind: Password
+    #   name: aistor-password-generator
+    #   generator:
+    #     passwordSpec:
+    #       length: 42
+    #       digits: 5
+    #       symbols: 5
+    #       symbolCharacters: -_$@
+    #       noUpper: false
+    #       allowRepeat: true
 
-#   # MARK: - Redis
+  externalSecrets:
+    - kind: ExternalSecret
+      name: netbox-admin-password
+      hook: pre-install,pre-upgrade
+      externalSecretSpec:
+        refreshInterval: "0"
+        target:
+          creationPolicy: Owner
+        dataFrom:
+          - sourceRef:
+              generatorRef:
+                apiVersion: generators.external-secrets.io/v1alpha1
+                kind: ClusterGenerator
+                name: password-generator
 
-#   redisreplication:
-#     enabled: false
+data:
+  enabled: false
 
-#     redisReplication:
-#       clusterSize: 3
-#       image: quay.io/opstree/redis
-#       tag: v8.2.2
-#       resources: {}
-#         # requests:
-#         #   cpu: 100m
-#         #   memory: 128Mi
-#         # limits:
-#         #   cpu: 100m
-#         #   memory: 128Mi
-#     storageSpec:
-#       volumeClaimTemplate:
-#         spec:
-#           storageClassName: ""
-#           resources:
-#             requests:
-#               storage: 1Gi
+  # MARK: - Postgres
 
-#   # MARK: - Redis Sentinel
+  postgres:
+    enabled: false
+    postgresVersion: 17
+    finalizers:
+      - percona.com/delete-pvc
+      - percona.com/delete-ssl
+      - percona.com/delete-backups
+    instances:
+      - name: netbox
+        replicas: 3
+        dataVolumeClaimSpec:
+          storageClassName: ""
+          resources:
+            requests:
+              storage: 1Gi
+    proxy:
+      pgBouncer:
+        replicas: 2
+    backups:
+      enabled: false
+      trackLatestRestorableTime: true
 
-#   redissentinel:
-#     enabled: false
+  # MARK: - Redis
 
-#     redisSentinel:
-#       clusterSize: 3
-#       image: quay.io/opstree/redis-sentinel
-#       tag: v7.0.15
-#       resources: {}
-#         # requests:
-#         #   cpu: 100m
-#         #   memory: 128Mi
-#         # limits:
-#         #   cpu: 100m
-#         #   memory: 128Mi
+  redisreplication:
+    enabled: false
 
-#     redisSentinelConfig:
-#       redisReplicationName: redis-replication
+    redisReplication:
+      clusterSize: 3
+      image: quay.io/opstree/redis
+      # tag: v8.2.2
+      resources: {}
+        # requests:
+        #   cpu: 100m
+        #   memory: 128Mi
+        # limits:
+        #   cpu: 100m
+        #   memory: 128Mi
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: ""
+          resources:
+            requests:
+              storage: 1Gi
+
+  # MARK: - Redis Sentinel
+
+  redissentinel:
+    enabled: false
+
+    redisSentinel:
+      clusterSize: 3
+      image: quay.io/opstree/redis-sentinel
+      # tag: v7.0.15
+      resources: {}
+        # requests:
+        #   cpu: 100m
+        #   memory: 128Mi
+        # limits:
+        #   cpu: 100m
+        #   memory: 128Mi
+
+    redisSentinelConfig:
+      redisReplicationName: redis-replication
