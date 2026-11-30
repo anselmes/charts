@@ -73,15 +73,37 @@ spec:
           realm: ${KEYCLOAK_REALM_NAME}
           displayName: ${KEYCLOAK_REALM_DISPLAY_NAME}
           groups:
-            # Vault maps this group to its `superuser` policy (see ucp/vault.yaml, role admin).
-            - name: vault-admins
-            # MinIO reads policy names from the `policy` claim (see optional/minio.yaml), so each
-            # of these groups is named after the built-in MinIO policy it grants. Names are
-            # case-sensitive.
-            - name: consoleAdmin
-            - name: consolereadonly
-            - name: readwrite
-            - name: readonly
+            # Membership of `admins` itself grants admin on Vault (ucp/vault.yaml, role admin) and
+            # NetBox (ucp/netbox.yaml, `netbox_sso`), which accept it next to their own subgroup.
+            # MinIO takes its policy from the `policy` group attribute, and subgroups inherit a
+            # parent's attributes, so the attribute sits on `consoleAdmin`, not on `admins`:
+            # otherwise members of `vault-admins` and `netbox-admins` would be MinIO admins too.
+            - name: admins
+              subGroups:
+                - name: netbox-admins
+                - name: vault-admins
+                - name: consoleAdmin
+                  attributes:
+                    policy:
+                      - consoleAdmin
+            # MinIO reads policy names from the `policy` claim (see optional/minio.yaml). The
+            # claim comes from the `policy` group attribute, whose values are the built-in MinIO
+            # policy names. Names are case-sensitive. Every member of `users` or a subgroup is
+            # read-only; `readwrite` adds write access on top.
+            - name: users
+              attributes:
+                policy:
+                  - consolereadonly
+                  - readonly
+              subGroups:
+                - name: consolereadonly
+                - name: readonly
+                - name: devs
+                  attributes:
+                    policy:
+                      - readwrite
+                  subGroups:
+                    - name: readwrite
     keycloak:
       enabled: true
       replicas: 1
@@ -242,8 +264,11 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     # Add each new client's secret here.
-    resourceNames: [vault-oidc-client, minio-oidc-client]
     verbs: [get, list, watch]
+    resourceNames:
+      - minio-oidc-client
+      - netbox-oidc-client
+      - vault-oidc-client
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -36,7 +36,7 @@ spec:
             template:
               data:
                 fullname: Administrator
-                email: admin@${DOMAIN_NAME}
+                email: admin@${PUBLIC_DOMAIN_NAME}
                 password: "{{ .password }}"
                 username: admin
           dataFrom:
