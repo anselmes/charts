@@ -83,6 +83,8 @@ spec:
   dependsOn:
     - name: external-secrets-generator
       namespace: sre
+    - name: vault-oidc-client
+      namespace: iam
   chart:
     spec:
       interval: 5m
@@ -398,7 +400,8 @@ spec:
                   ttl                   = "1h"
                 }
               }
-              # Group mapping: members of the Keycloak group `vault-admins` get `superuser`.
+              # Group mapping: members of the Keycloak groups `admins` (parent) or `vault-admins`
+              # get `superuser`.
               # Sign in with role=admin. Needs a `groups` claim from Keycloak (see the README).
               request "role-admin" {
                 operation = "update"
@@ -408,7 +411,7 @@ spec:
                   groups_claim          = "groups"
                   oidc_scopes           = ["openid", "profile", "email"]
                   bound_claims          = {
-                    groups = ["vault-admins"]
+                    groups = ["admins", "vault-admins"]
                   }
                   allowed_redirect_uris = [
                     "https://vault.${DOMAIN_NAME}/ui/vault/auth/oidc/oidc/callback",
@@ -491,8 +494,8 @@ spec:
                 - name: vault
                   port: 8200
           listeners:
-            - name: default-gateway-listeners
-              kind: ListenerSet
+            - kind: ListenerSet
+              name: default-gateway-listeners
               namespace: kube-system
       policies:
         - name: tls-upstream-vault
