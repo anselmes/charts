@@ -1,4 +1,261 @@
-# FIXME: Update values as needed
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: msr-oidc-client
+  namespace: iam
+spec:
+  interval: 10m0s
+  releaseName: msr-oidc-client
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+    - name: keycloak
+      namespace: iam
+  chart:
+    spec:
+      interval: 5m
+      chart: keycloak
+      version: 26.8.2
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    keycloak:
+      enabled: false
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: msr-oidc-client
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: "0"
+            target:
+              creationPolicy: Owner
+              template:
+                metadata:
+                  labels:
+                    operator.keycloak.org/kind: KeycloakOIDCClient
+                data:
+                  client-secret: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+    clients:
+      - type: KeycloakOIDCClient
+        name: msr
+        keycloakRef: keycloak
+        realmRef: ${KEYCLOAK_REALM_NAME}
+        client:
+          enabled: true
+          loginFlows:
+            - STANDARD
+          redirectUris:
+            - https://msr.${DOMAIN_NAME}/c/oidc/callback
+          auth:
+            method: client-secret
+            secretRef:
+              name: msr-oidc-client
+              key: client-secret
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: msr-credentials
+  namespace: minio
+spec:
+  interval: 10m0s
+  releaseName: msr-credentials
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+  chart:
+    spec:
+      interval: 5m
+      chart: eso
+      version: 2.15.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  values:
+    externalSecrets:
+      - name: msr-minio-secret
+        externalSecretSpec:
+          refreshPolicy: CreatedOnce
+          target:
+            creationPolicy: Orphan
+            immutable: true
+            template:
+              data:
+                PASSWORD: "{{ .password }}"
+          dataFrom:
+            - sourceRef:
+                generatorRef:
+                  apiVersion: generators.external-secrets.io/v1alpha1
+                  kind: ClusterGenerator
+                  name: password-generator
+      # Registry S3 credentials: the registry reads these exact keys through `existingSecret`.
+      # The access key is the MinIO user created by `msr-object-store`.
+      - name: msr-minio-secret
+        namespace: cicd
+        hook: post-install,post-upgrade
+        externalSecretSpec:
+          refreshInterval: 1h
+          secretStoreRef:
+            name: msr-minio-secret-store
+            kind: SecretStore
+          target:
+            creationPolicy: Owner
+            template:
+              data:
+                REGISTRY_STORAGE_S3_ACCESSKEY: msr
+                REGISTRY_STORAGE_S3_SECRETKEY: "{{ .PASSWORD }}"
+          data:
+            - secretKey: PASSWORD
+              remoteRef:
+                key: msr-minio-secret
+                property: PASSWORD
+    # cicd pulls the password from minio with a namespaced SecretStore that can read only this secret.
+    storeAccess:
+      - name: msr-minio-reader
+        resourceNames:
+          - msr-minio-secret
+        serviceAccount:
+          name: msr-minio-reader
+          namespace: cicd
+    secretStores:
+      - kind: SecretStore
+        name: msr-minio-secret-store
+        namespace: cicd
+        provider:
+          kubernetes:
+            remoteNamespace: minio
+            server:
+              caProvider:
+                type: ConfigMap
+                name: kube-root-ca.crt
+                key: ca.crt
+            auth:
+              serviceAccount:
+                name: msr-minio-reader
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: msr-object-store
+  namespace: minio
+spec:
+  interval: 10m0s
+  releaseName: msr-object-store
+  timeout: 15m0s
+  dependsOn:
+    - name: minio
+      namespace: minio
+    - name: minio-operator
+      namespace: operators
+    - name: msr-credentials
+  chart:
+    spec:
+      interval: 5m
+      chart: aistor
+      version: 1.2.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  values:
+    job:
+      enabled: true
+      name: create-minio-bucket-job
+      commands:
+        - name: create-msr-bucket
+          command:
+            - mc
+            - mb
+            - myminio/msr
+        - name: add-minio-user
+          op: admin/user/add
+          args:
+            user: msr
+            password: $(PASSWORD)
+          env:
+            - name: PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: msr-minio-secret
+                  key: PASSWORD
+        - name: create-minio-policy
+          op: admin/policy/create
+          args:
+            name: minioBucketAccess
+            policy: /policies/bucket-policy.json
+          volumeMounts:
+            - name: policies
+              mountPath: /policies
+          volumes:
+            - name: policies
+              configMap:
+                name: minio-minio-policies
+                items:
+                  - key: bucket-policy.json
+                    path: bucket-policy.json
+        - name: attach-minio-policy
+          op: admin/policy/attach
+          dependsOn:
+            - add-minio-user
+            - create-minio-policy
+          args:
+            policy: minioBucketAccess
+            user: msr
+      serviceAccountName:
+        create: true
+        name: minio-minio-job
+      config:
+        create: true
+        name: minio-minio-policies
+        policy: |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["s3:*"],
+                "Resource": [
+                  "arn:aws:s3:::msr",
+                  "arn:aws:s3:::msr/*"
+                ]
+              }
+            ]
+          }
+      objectStore:
+        name: minio
+        policy:
+          enabled: true
+          policies:
+            - consoleAdmin
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -16,11 +273,19 @@ spec:
       namespace: operators
     - name: envoy
       namespace: kube-system
+    - name: msr-oidc-client
+      namespace: iam
+    - name: external-secrets-store-iam
+      namespace: iam
+    - name: msr-credentials
+      namespace: minio
+    - name: msr-object-store
+      namespace: minio
   chart:
     spec:
       interval: 5m
       chart: msr
-      version: 4.13.3
+      version: 4.13.9
       sourceRef:
         kind: HelmRepository
         name: labsonline-catalog
@@ -35,9 +300,17 @@ spec:
   values:
     msr:
       externalURL: https://msr.${DOMAIN_NAME}
-      existingSecretAdminPasswordKey: msr-admin-password # FIXME: admin password
+      existingSecretAdminPassword: msr-admin-password
+      existingSecretSecretKey: msr-encryption-key
       expose:
-        type: clusterIP
+        type: route
+        route:
+          parentRefs:
+            - name: default-gateway-listeners
+              kind: ListenerSet
+              namespace: kube-system
+          hosts:
+            - msr.${DOMAIN_NAME}
       persistence:
         enabled: true
         resourcePolicy: keep
@@ -52,12 +325,40 @@ spec:
           trivy:
             accessMode: ReadWriteOnce
             size: 5Gi
+        imageChartStorage:
+          disableredirect: true
+          # Trust bundle for the S3 certificate (registry containers only).
+          caBundleSecretName: ca-issuer
+          type: s3
+          s3:
+            # Keys REGISTRY_STORAGE_S3_ACCESSKEY / REGISTRY_STORAGE_S3_SECRETKEY, from `msr-credentials`.
+            existingSecret: msr-minio-secret
+            region: ${MINIO_SITE_REGION}
+            bucket: msr
+            regionendpoint: https://s3.${DOMAIN_NAME}
+            encrypt: true
+            secure: true
+            v4auth: true
+      # Core trusts the same bundle to verify Keycloak's certificate during OIDC discovery.
+      caBundleSecretName: ca-issuer
+      # With `expose.type: route` the chart generates no nginx certificate, but core still mounts one
+      # as `ca-download` while `expose.tls.enabled` is true. Naming the CA secret avoids that mount
+      # and enables the CA download link on the portal.
+      caSecretName: ca-issuer
       nginx:
         replicas: 1
       portal:
         replicas: 1
       core:
         replicas: 1
+        extraEnvVars:
+          # OIDC settings rendered by the `msr-oidc-credential` ExternalSecret. They carry the client
+          # secret, so they come from a Secret instead of `core.configureUserSettings`.
+          - name: CONFIG_OVERWRITE_JSON
+            valueFrom:
+              secretKeyRef:
+                name: msr-oidc-credential
+                key: CONFIG_OVERWRITE_JSON
       jobservice:
         replicas: 1
       registry:
@@ -79,7 +380,77 @@ spec:
         type: external
         external:
           addr: msrcache-master.cicd.svc.cluster.local:6379
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: msr-admin-password
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  HARBOR_ADMIN_PASSWORD: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+        - kind: ExternalSecret
+          name: msr-encryption-key
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  # Harbor needs exactly 16 characters.
+                  secretKey: "{{ .password | trunc 16 }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+        # Harbor OIDC settings, rendered with the client secret generated in `iam` (`msr-oidc-client`).
+        # Core reads the result as CONFIG_OVERWRITE_JSON (see `msr.core.extraEnvVars`).
+        - kind: ExternalSecret
+          name: msr-oidc-credential
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: external-secrets-store-iam
+              kind: SecretStore
+            target:
+              creationPolicy: Owner
+              template:
+                data:
+                  CONFIG_OVERWRITE_JSON: |-
+                    {
+                      "auth_mode": "oidc_auth",
+                      "oidc_name": "Keycloak",
+                      "oidc_endpoint": "https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}",
+                      "oidc_client_id": "msr",
+                      "oidc_client_secret": "{{ .clientSecret }}",
+                      "oidc_scope": "openid,profile,email,offline_access",
+                      "oidc_user_claim": "email",
+                      "oidc_groups_claim": "groups",
+                      "oidc_admin_group": "msr-admins",
+                      "oidc_auto_onboard": true,
+                      "oidc_verify_cert": true
+                    }
+            data:
+              - secretKey: clientSecret
+                remoteRef:
+                  key: msr-oidc-client
+                  property: client-secret
     data:
+      enabled: true
       postgres:
         enabled: true
         instances:
@@ -94,6 +465,9 @@ spec:
         proxy:
           pgBouncer:
             replicas: 1
+        # The Percona operator needs the pgbackrest block even without schedules
+        backups:
+          enabled: true
       redisreplication:
         enabled: true
         redisReplication:
@@ -102,54 +476,9 @@ spec:
         storageSpec:
           volumeClaimTemplate:
             spec:
-              storageClassName: local-path
+              storageClassName: openebs-hostpath
               accessModes:
                 - ReadWriteOnce
               resources:
                 requests:
                   storage: 1Gi
-    gateway:
-      routes:
-        - name: msr
-          kind: HTTPRoute
-          hostnames:
-            - msr.${DOMAIN_NAME}
-          rules:
-            - matches:
-                - path:
-                    type: PathPrefix
-                    value: /api/
-              backendRefs:
-                - name: msr-harbor-core
-                  port: 80
-            - matches:
-                - path:
-                    type: PathPrefix
-                    value: /service/
-              backendRefs:
-                - name: msr-harbor-core
-                  port: 80
-            - matches:
-                - path:
-                    type: PathPrefix
-                    value: /v2/
-              backendRefs:
-                - name: msr-harbor-core
-                  port: 80
-            - matches:
-                - path:
-                    type: PathPrefix
-                    value: /c/
-              backendRefs:
-                - name: msr-harbor-core
-                  port: 80
-            - matches:
-                - path:
-                    type: PathPrefix
-                    value: /
-              backendRefs:
-                - name: msr-harbor-portal
-                  port: 80
-          gateways:
-            - name: default-gateway
-              namespace: kube-system

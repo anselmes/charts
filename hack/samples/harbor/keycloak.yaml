@@ -77,6 +77,32 @@ spec:
           id: ${KEYCLOAK_REALM_NAME}
           realm: ${KEYCLOAK_REALM_NAME}
           displayName: ${KEYCLOAK_REALM_DISPLAY_NAME}
+          attributes:
+            # Supplying clientScopes would otherwise skip Keycloak's built-in scopes
+            # (profile, email, roles, web-origins, acr, basic).
+            CreateDefaultClientScopes: "true"
+          # Vault, NetBox and MSR read the `groups` claim. The MinIO `policy` mapper stays a manual step
+          # on the `minio` client (see README): the realm import does not define clients.
+          clientScopes:
+            - name: groups
+              protocol: openid-connect
+              attributes:
+                include.in.token.scope: "false"
+                display.on.consent.screen: "true"
+                include.in.openid.provider.metadata: "true"
+              protocolMappers:
+                - name: groups
+                  protocol: openid-connect
+                  protocolMapper: oidc-group-membership-mapper
+                  config:
+                    claim.name: groups
+                    # Bare names: MSR matches `msr-admins`, Vault and NetBox match `admins`.
+                    full.path: "false"
+                    id.token.claim: "true"
+                    access.token.claim: "true"
+                    userinfo.token.claim: "true"
+          defaultDefaultClientScopes:
+            - groups
           groups:
             # Membership of `admins` itself grants admin on Vault (ucp/vault.yaml, role admin) and
             # NetBox (ucp/netbox.yaml, `netbox_sso`), which accept it next to their own subgroup.
@@ -85,9 +111,9 @@ spec:
             # otherwise members of `vault-admins` and `netbox-admins` would be MinIO admins too.
             - name: admins
               subGroups:
+                - name: msr-admins
                 - name: netbox-admins
                 - name: vault-admins
-                # - name: semaphore-admins
                 - name: consoleAdmin
                   attributes:
                     policy:
@@ -256,7 +282,7 @@ spec:
           namespace: ucp
       - name: oidc-client-reader-cicd
         resourceNames:
-          - semaphore-oidc-client
+          - msr-oidc-client
         serviceAccount:
           name: oidc-client-reader
           namespace: cicd
