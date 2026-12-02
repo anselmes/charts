@@ -96,6 +96,7 @@ is generated in `iam` and synced into the application's namespace by a ClusterSe
 | Vault       | `ucp/vault.yaml`        | `vault-keycloak-client`  | `vault-oidc-client` in `ucp`        |
 | MinIO       | `optional/minio.yaml`   | `minio-keycloak-client`  | `minio-oidc-client` in `minio`      |
 | NetBox      | `ucp/netbox.yaml`       | `netbox-oidc-client`     | `netbox-oidc-credential` in `ucp`   |
+| MSR         | `harbor/msr.yaml`       | `msr-oidc-client`        | `msr-oidc-credential` in `cicd`     |
 
 `harbor/keycloak.yaml` also creates the `external-secrets-store-iam` store and the read-only
 `oidc-client-reader` RBAC. The Role names each readable Secret, so add the Secret of any new client to
@@ -103,45 +104,36 @@ its `resourceNames`. The client releases reconcile only once Keycloak and the `K
 realm exist, and the Vault release depends on `vault-keycloak-client`, so apply
 `harbor/keycloak.yaml` before `ucp/vault.yaml`.
 
-#### Vault group mapping
+#### Groups claim
 
-Vault has two OIDC roles. The `default` role lets any realm user sign in with the `default` policy
-only. The `admin` role accepts only users whose `groups` claim contains `admins` or `vault-admins`
-and grants the `superuser` policy. The realm import creates both groups (`vault-admins` is a
-subgroup of `admins`), but only when it creates a new realm. Keycloak must also emit the `groups`
-claim. `KeycloakOIDCClient` has no client-scope or mapper fields, so do this once in the admin
-console of the realm:
+Vault, NetBox and MSR take admin rights from the `groups` claim of the token. `KeycloakOIDCClient`
+has no client-scope or mapper fields, so the realm import creates a `groups` client scope instead (a
+Group Membership mapper with token claim name `groups` and full group path off, in the ID token,
+access token and userinfo) and makes it a realm default scope. The import creates the groups too, and
+both happen only when it creates a new realm.
 
-1. Under Client scopes, create a scope `groups` of type Default. Add a mapper of type Group
+| Application | Admin groups                | How the application uses the claim                                                                                                                                                                                                  |
+| ----------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Vault       | `admins`, `vault-admins`    | The `admin` role accepts only users with one of these groups and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -method=oidc role=admin`.            |
+| NetBox      | `admins`, `netbox-admins`   | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for these groups and clears it for everyone else. A token without a `groups` claim loses superuser.          |
+| MSR         | `msr-admins` (only)         | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin.     |
+
+1. The realm import creates the `groups` scope. On a realm that already existed, create it by hand:
+   under Client scopes, create a scope `groups` of type Default and add a mapper of type Group
    Membership with token claim name `groups` and full group path turned off, adding the claim to
    the ID token and to userinfo.
-2. Under Clients, open `vault`, then Client scopes, and add `groups` as a Default scope.
-3. Under Groups, add your users to `admins`, which grants admin on Vault and NetBox at once, or to
-   `vault-admins` for Vault only. MinIO needs `admins/consoleAdmin` on top (see MinIO policy
-   mapping).
+2. Under Clients, open `vault`, `netbox` or `msr`, then Client scopes, and check that `groups` is a
+   Default scope. On a realm that already existed, add it. A client recreated on such a realm needs
+   this step again.
+3. Under Groups, add your users to the groups of the table. `vault-admins`, `netbox-admins` and
+   `msr-admins` are subgroups of `admins`, which the import creates. On a realm that already existed,
+   create the missing subgroup under `admins`. Membership of `admins` grants admin on Vault and
+   NetBox at once, but not on MSR, which needs `admins/msr-admins`. MinIO needs `admins/consoleAdmin`
+   on top (see MinIO policy mapping).
+4. Check the result under Clients, the client, Client scopes, Evaluate. Pick a user and open the
+   generated ID token: it must contain the expected `groups`, for example `"groups": ["msr-admins"]`.
 
-Then sign in with the `admin` role:
-
-```shell
-bao login -method=oidc role=admin
-```
-
-#### NetBox superuser mapping
-
-NetBox's OIDC login (python-social-auth) has no group mapping of its own, so `ucp/netbox.yaml` adds
-a last pipeline step, `netbox_sso.set_admin_from_groups`, from a small ConfigMap on `PYTHONPATH`. On
-every login it sets superuser for members of the `admins` or `netbox-admins` groups and clears it
-for everyone else. The realm import creates the group, but only when it creates a new realm. Keycloak
-must emit the `groups` claim in userinfo, which reuses the `groups` scope from the Vault section:
-
-1. Create the `groups` scope and its Group Membership mapper as in step 1 of the Vault section, if
-   it does not exist yet. Under Clients, open `netbox`, then Client scopes, and add `groups` as a
-   Default scope.
-2. Under Groups, create `netbox-admins` as a subgroup of `admins` if the realm already existed, and
-   add your users to `admins` or `netbox-admins`.
-
-A user whose token has no `groups` claim loses superuser on the next login, so check the claim under
-Clients, `netbox`, Client scopes, Evaluate after recreating the client.
+Harbor also refuses `oidc_auth` once local users other than `admin` exist.
 
 #### MinIO policy mapping
 
@@ -160,7 +152,7 @@ step in the realm's admin console:
    configuration of type User Attribute. Set the user attribute and the token claim name to
    `policy`, turn Multivalued and Aggregate attribute values on, and add the claim to the ID token
    and to userinfo. Aggregation is what includes the attribute of the groups and of their parent
-   groups. The `groups` scope that Vault uses does not help here, because it emits a claim named
+   groups. The `groups` scope (see Groups claim) does not help here, because it emits a claim named
    `groups`, not `policy`.
 2. Under Groups, add your users to `admins/consoleAdmin`. For other access levels, add them to
    `users` or one of its subgroups (read-only), or to `users/devs/readwrite` (adds write). Policy
@@ -274,15 +266,15 @@ envsubst < hack/samples/harbor/msr.yaml | kubectl apply -f -
 ## CI Service
 
 ```shell
-kubectl apply -f hack/samples/cicd/coder.yaml
-kubectl apply -f hack/samples/cicd/gitea.yaml
-kubectl apply -f hack/samples/cicd/sonarqube.yaml
+envsubst < hack/samples/cicd/coder.yaml | kubectl apply -f -
+envsubst < hack/samples/cicd/gitea.yaml | kubectl apply -f -
+envsubst < hack/samples/cicd/sonarqube.yaml | kubectl apply -f -
 ```
 
 ## Workload
 
 ```shell
-kubectl apply -f hack/samples/demo.yaml
+envsubst < hack/samples/demo.yaml | kubectl apply -f -
 ```
 
 ## Optional
