@@ -111,6 +111,7 @@ spec:
             # otherwise members of `vault-admins` and `netbox-admins` would be MinIO admins too.
             - name: admins
               subGroups:
+                - name: gitea-admins
                 - name: msr-admins
                 - name: netbox-admins
                 - name: vault-admins
@@ -282,6 +283,7 @@ spec:
           namespace: ucp
       - name: oidc-client-reader-cicd
         resourceNames:
+          - gitea-oidc-client
           - msr-oidc-client
         serviceAccount:
           name: oidc-client-reader
