@@ -546,13 +546,14 @@ spec:
       - kind: ClusterSecretStore
         name: external-secrets-store-vault
         # Only these namespaces may use the store. Also scope the Vault `external-secrets` role policy to the
-        # paths they read (minio/*, cloudflare/*, netbird/*).
+        # paths they read (minio/*, cloudflare/*, netbird/*, gitea/*).
         conditions: []
           # - namespaces:
           #     - operators
           #     - cert-manager
           #     - cloudflare-system
           #     - netbird-system
+          #     - cicd
         provider:
           vault:
             server: https://vault.ucp.svc.cluster.local:8200
