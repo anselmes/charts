@@ -97,6 +97,7 @@ is generated in `iam` and synced into the application's namespace by a ClusterSe
 | MinIO       | `optional/minio.yaml`   | `minio-keycloak-client`  | `minio-oidc-client` in `minio`      |
 | NetBox      | `ucp/netbox.yaml`       | `netbox-oidc-client`     | `netbox-oidc-credential` in `ucp`   |
 | MSR         | `harbor/msr.yaml`       | `msr-oidc-client`        | `msr-oidc-credential` in `cicd`     |
+| Gitea       | `harbor/gitea.yaml`     | `gitea-oidc-client`      | `gitea-oidc-credential` in `cicd`   |
 
 `harbor/keycloak.yaml` also creates the `external-secrets-store-iam` store and the read-only
 `oidc-client-reader` RBAC. The Role names each readable Secret, so add the Secret of any new client to
@@ -106,7 +107,7 @@ realm exist, and the Vault release depends on `vault-keycloak-client`, so apply
 
 #### Groups claim
 
-Vault, NetBox and MSR take admin rights from the `groups` claim of the token. `KeycloakOIDCClient`
+Vault, NetBox, MSR and Gitea take admin rights from the `groups` claim of the token. `KeycloakOIDCClient`
 has no client-scope or mapper fields, so the realm import creates a `groups` client scope instead (a
 Group Membership mapper with token claim name `groups` and full group path off, in the ID token,
 access token and userinfo) and makes it a realm default scope. The import creates the groups too, and
@@ -116,19 +117,20 @@ both happen only when it creates a new realm.
 | ----------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Vault       | `admins`, `vault-admins`    | The `admin` role accepts only users with one of these groups and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -method=oidc role=admin`.            |
 | NetBox      | `admins`, `netbox-admins`   | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for these groups and clears it for everyone else. A token without a `groups` claim loses superuser.          |
+| Gitea       | `gitea-admins` (only)       | `harbor/gitea.yaml` sets the OAuth source's `adminGroup`. Gitea accepts a single admin group, so, as with MSR, membership of `admins` alone gives no Gitea admin. |
 | MSR         | `msr-admins` (only)         | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin.     |
 
 1. The realm import creates the `groups` scope. On a realm that already existed, create it by hand:
    under Client scopes, create a scope `groups` of type Default and add a mapper of type Group
    Membership with token claim name `groups` and full group path turned off, adding the claim to
    the ID token and to userinfo.
-2. Under Clients, open `vault`, `netbox` or `msr`, then Client scopes, and check that `groups` is a
+2. Under Clients, open `vault`, `netbox`, `msr` or `gitea`, then Client scopes, and check that `groups` is a
    Default scope. On a realm that already existed, add it. A client recreated on such a realm needs
    this step again.
-3. Under Groups, add your users to the groups of the table. `vault-admins`, `netbox-admins` and
-   `msr-admins` are subgroups of `admins`, which the import creates. On a realm that already existed,
+3. Under Groups, add your users to the groups of the table. `vault-admins`, `netbox-admins`,
+   `gitea-admins` and `msr-admins` are subgroups of `admins`, which the import creates. On a realm that already existed,
    create the missing subgroup under `admins`. Membership of `admins` grants admin on Vault and
-   NetBox at once, but not on MSR, which needs `admins/msr-admins`. MinIO needs `admins/consoleAdmin`
+   NetBox at once, but not on Gitea or MSR, which need `admins/gitea-admins` and `admins/msr-admins`. MinIO needs `admins/consoleAdmin`
    on top (see MinIO policy mapping).
 4. Check the result under Clients, the client, Client scopes, Evaluate. Pick a user and open the
    generated ID token: it must contain the expected `groups`, for example `"groups": ["msr-admins"]`.
@@ -266,10 +268,43 @@ envsubst < hack/samples/harbor/msr.yaml | kubectl apply -f -
 ## CI Service
 
 ```shell
-envsubst < hack/samples/cicd/coder.yaml | kubectl apply -f -
-envsubst < hack/samples/cicd/gitea.yaml | kubectl apply -f -
-envsubst < hack/samples/cicd/sonarqube.yaml | kubectl apply -f -
+envsubst < hack/samples/harbor/coder.yaml | kubectl apply -f -
+envsubst < hack/samples/harbor/gitea.yaml | kubectl apply -f -
+envsubst < hack/samples/harbor/sonarqube.yaml | kubectl apply -f -
 ```
+
+### Gitea
+
+`harbor/gitea.yaml` installs the `gitea` chart twice: `gitea` (the server) and `gitea-runner`
+(`gitea.enabled: false`, `runner.enabled: true`). Both sit in `cicd`; the runner depends on the server.
+Apply `harbor/keycloak.yaml`, `ucp/vault.yaml` and `optional/minio.yaml` first.
+
+| Part         | How it is wired                                                                                                                                                                              |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OIDC         | `gitea-oidc-client` (in `iam`) registers the Keycloak client `gitea`. The server registers an OAuth source `keycloak` with `admin-group gitea-admins` (see Groups claim). Redirect URI: `/user/oauth2/keycloak/callback`. |
+| Database     | The `data` subchart creates Postgres (`gitea-postgres-primary`) and Redis (`giteacache-master`). The password comes from `gitea-postgres-pguser-gitea-postgres`.                              |
+| S3 (MinIO)   | `gitea-credentials` and `gitea-object-store` (in `minio`) create the `gitea` bucket and user. Gitea stores attachments, LFS, avatars, packages and Actions data there; repositories stay on the PVC. |
+| Runner token | `gitea-runner-token` is a UUID from `uuid-generator`. The server reads it as `GITEA_RUNNER_REGISTRATION_TOKEN` and the runner uses it to register. If runners do not register, check this first. |
+| Runner CA    | The runner, its Docker-in-Docker sidecar and the job containers mount `ca.crt` from the `ca-issuer` secret, so jobs trust the private CA. The runner pod is privileged: `cicd` must allow it.   |
+
+#### Commit signing key
+
+Gitea signs its own commits with a GPG key that the `gitea-signing-key` ExternalSecret reads from Vault
+at `secret/gitea/gpg`, property `key`. Create a passphrase-less sandbox key once and store it:
+
+```shell
+export GNUPGHOME="$(mktemp -d)"
+gpg --batch --pinentry-mode loopback --passphrase '' \
+  --quick-generate-key "Gitea Sandbox <gitea@sandbox.local>" ed25519 sign never
+gpg --armor --export-secret-keys gitea@sandbox.local > private.asc
+bao kv put secret/gitea/gpg key=@private.asc
+rm -rf private.asc "$GNUPGHOME"
+```
+
+The key has no passphrase because the init container cannot prompt. Do not reuse it outside a sandbox.
+The `external-secrets` Vault policy already covers `secret/data/*`, and the
+`external-secrets-store-vault` ClusterSecretStore allows every namespace unless you restrict its
+`conditions` (then add `cicd`).
 
 ## Workload
 
