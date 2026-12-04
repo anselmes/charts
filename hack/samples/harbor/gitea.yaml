@@ -1,0 +1,632 @@
+
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gitea-oidc-client
+  namespace: iam
+spec:
+  interval: 10m0s
+  releaseName: gitea-oidc-client
+  timeout: 15m0s
+  dependsOn:
+    - name: keycloak
+      namespace: iam
+    - name: external-secrets-generator
+      namespace: sre
+  chart:
+    spec:
+      interval: 5m
+      chart: keycloak
+      version: 26.8.2
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    keycloak:
+      enabled: false
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: gitea-oidc-client
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: "0"
+            target:
+              creationPolicy: Owner
+              template:
+                metadata:
+                  labels:
+                    operator.keycloak.org/kind: KeycloakOIDCClient
+                data:
+                  client-secret: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+    clients:
+      - type: KeycloakOIDCClient
+        name: gitea
+        keycloakRef: keycloak
+        realmRef: ${KEYCLOAK_REALM_NAME}
+        client:
+          enabled: true
+          loginFlows:
+            - STANDARD
+          redirectUris:
+            - https://gitea.${DOMAIN_NAME}/user/oauth2/keycloak/callback
+          auth:
+            method: client-secret
+            secretRef:
+              name: gitea-oidc-client
+              key: client-secret
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gitea-credentials
+  namespace: minio
+spec:
+  interval: 10m0s
+  releaseName: gitea-credentials
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+  chart:
+    spec:
+      interval: 5m
+      chart: eso
+      version: 2.15.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  values:
+    externalSecrets:
+      - name: gitea-minio-secret
+        externalSecretSpec:
+          refreshPolicy: CreatedOnce
+          target:
+            creationPolicy: Orphan
+            immutable: true
+            template:
+              data:
+                PASSWORD: "{{ .password }}"
+          dataFrom:
+            - sourceRef:
+                generatorRef:
+                  apiVersion: generators.external-secrets.io/v1alpha1
+                  kind: ClusterGenerator
+                  name: password-generator
+      # Gitea S3 credentials, read by the gitea release as env vars. The access key is the MinIO
+      # user created by `gitea-object-store`.
+      - name: gitea-minio-secret
+        namespace: cicd
+        hook: post-install,post-upgrade
+        externalSecretSpec:
+          refreshInterval: 1h
+          secretStoreRef:
+            name: gitea-minio-secret-store
+            kind: SecretStore
+          target:
+            creationPolicy: Owner
+            template:
+              data:
+                ACCESS_KEY: gitea
+                SECRET_KEY: "{{ .PASSWORD }}"
+          data:
+            - secretKey: PASSWORD
+              remoteRef:
+                key: gitea-minio-secret
+                property: PASSWORD
+    storeAccess:
+      - name: gitea-minio-reader
+        resourceNames:
+          - gitea-minio-secret
+        serviceAccount:
+          name: gitea-minio-reader
+          namespace: cicd
+    secretStores:
+      - kind: SecretStore
+        name: gitea-minio-secret-store
+        namespace: cicd
+        provider:
+          kubernetes:
+            remoteNamespace: minio
+            server:
+              caProvider:
+                type: ConfigMap
+                name: kube-root-ca.crt
+                key: ca.crt
+            auth:
+              serviceAccount:
+                name: gitea-minio-reader
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gitea-object-store
+  namespace: minio
+spec:
+  interval: 10m0s
+  releaseName: gitea-object-store
+  timeout: 15m0s
+  dependsOn:
+    - name: minio
+      namespace: minio
+    - name: minio-operator
+      namespace: operators
+    - name: gitea-credentials
+  chart:
+    spec:
+      interval: 5m
+      chart: aistor
+      version: 1.2.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  values:
+    job:
+      enabled: true
+      # Job, ServiceAccount, ConfigMap and policy names are prefixed `gitea-` so they do not collide
+      # with the `msr-object-store` release in the same namespace.
+      name: gitea-create-minio-bucket-job
+      commands:
+        - name: create-gitea-bucket
+          command:
+            - mc
+            - mb
+            - myminio/gitea
+        - name: add-minio-user
+          op: admin/user/add
+          args:
+            user: gitea
+            password: $(PASSWORD)
+          env:
+            - name: PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gitea-minio-secret
+                  key: PASSWORD
+        - name: create-minio-policy
+          op: admin/policy/create
+          args:
+            name: giteaBucketAccess
+            policy: /policies/bucket-policy.json
+          volumeMounts:
+            - name: policies
+              mountPath: /policies
+          volumes:
+            - name: policies
+              configMap:
+                name: gitea-minio-policies
+                items:
+                  - key: bucket-policy.json
+                    path: bucket-policy.json
+        - name: attach-minio-policy
+          op: admin/policy/attach
+          dependsOn:
+            - add-minio-user
+            - create-minio-policy
+          args:
+            policy: giteaBucketAccess
+            user: gitea
+      serviceAccountName:
+        create: true
+        name: gitea-minio-job
+      config:
+        create: true
+        name: gitea-minio-policies
+        policy: |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["s3:*"],
+                "Resource": [
+                  "arn:aws:s3:::gitea",
+                  "arn:aws:s3:::gitea/*"
+                ]
+              }
+            ]
+          }
+      objectStore:
+        name: minio
+        policy:
+          enabled: true
+          policies:
+            - consoleAdmin
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gitea
+  namespace: cicd
+spec:
+  interval: 10m0s
+  releaseName: gitea
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+    - name: gateway
+      namespace: kube-system
+    - name: gitea-oidc-client
+      namespace: iam
+    - name: external-secrets-store-iam
+      namespace: iam
+    - name: external-secrets-store-vault
+      namespace: ucp
+    - name: gitea-credentials
+      namespace: minio
+    - name: gitea-object-store
+      namespace: minio
+    - name: operator
+      namespace: operators
+    - name: trust
+      namespace: cert-manager
+  chart:
+    spec:
+      interval: 5m
+      chart: gitea
+      version: 12.7.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    gitea:
+      replicaCount: 1
+      gatewayAPI:
+        enabled: true
+        core:
+          backendTLSPolicy:
+            # Enable only once Gitea itself serves TLS (gitea.config.server.PROTOCOL: https + cert).
+            enabled: false
+            validation:
+              hostname: gitea-http
+              caCertificateRefs:
+                - name: gitea-ca
+                  group: ""
+                  kind: ConfigMap
+          httpRoute:
+            enabled: true
+            tls: true
+            hostnames:
+              - gitea.${DOMAIN_NAME}
+            parentRefs:
+              - kind: ListenerSet
+                name: default-gateway-listeners
+                namespace: kube-system
+          tcpRoute:
+            enabled: true
+            parentRefs:
+              - kind: ListenerSet
+                name: default-gateway-listeners
+                namespace: kube-system
+      postgresql:
+        enabled: false
+      postgresql-ha:
+        enabled: false
+      valkey:
+        enabled: false
+      valkey-cluster:
+        enabled: false
+      # Armored GPG private key, read from Vault by the `gitea-signing-key` ExternalSecret below.
+      signing:
+        enabled: true
+        gpgHome: /data/git/.gnupg
+        existingSecret: gitea-signing-key
+      deployment:
+        env:
+          # Pre-seeds the instance-level runner registration token, so `gitea-runner` can register
+          # without a manual `generate-runner-token` step (same secret, see `gitea-runner-token`).
+          - name: GITEA_RUNNER_REGISTRATION_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: gitea-runner-token
+                key: token
+          # Private CA bundle (Keycloak OIDC discovery and the S3 endpoint). Replaces the system roots.
+          - name: SSL_CERT_FILE
+            value: /etc/gitea-ca/ca.crt
+      extraVolumes:
+        - name: ca-bundle
+          secret:
+            secretName: ca-issuer
+            items:
+              - key: ca.crt
+                path: ca.crt
+      extraContainerVolumeMounts:
+        - name: ca-bundle
+          mountPath: /etc/gitea-ca
+          readOnly: true
+      gitea:
+        admin:
+          existingSecret: gitea-admin-password
+          username: gitea_admin
+          email: gitea@${PUBLIC_DOMAIN_NAME}
+          passwordMode: keepUpdated
+        # Registered by the init container with `gitea admin auth add-oauth`. Client ID and secret
+        # come from the `key` / `secret` keys of `gitea-oidc-credential`.
+        oauth:
+          - name: keycloak
+            provider: openidConnect
+            existingSecret: gitea-oidc-credential
+            autoDiscoverUrl: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}/.well-known/openid-configuration
+            # `groups` is a default realm scope (see keycloak.yaml) with bare group names.
+            groupClaimName: groups
+            # Gitea takes a single admin group; members of `gitea-admins` (child of `admins`) are admins.
+            adminGroup: gitea-admins
+        # Credentials come from `gitea-minio-secret` (rendered by `gitea-credentials`).
+        additionalConfigFromEnvs:
+          # Postgres password from the secret the Percona operator creates for the default user.
+          - name: GITEA__DATABASE__PASSWD
+            valueFrom:
+              secretKeyRef:
+                name: gitea-postgres-pguser-gitea-postgres
+                key: password
+          - name: GITEA__STORAGE__MINIO_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: gitea-minio-secret
+                key: ACCESS_KEY
+          - name: GITEA__STORAGE__MINIO_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: gitea-minio-secret
+                key: SECRET_KEY
+        config:
+          # Postgres and Redis come from the `data` subchart (see `data` below), not from the
+          # bundled upstream subcharts, which are disabled at the `gitea` level.
+          database:
+            DB_TYPE: postgres
+            HOST: gitea-postgres-primary.cicd.svc.cluster.local:5432
+            NAME: gitea-postgres
+            USER: gitea-postgres
+            SSL_MODE: require
+          cache:
+            ADAPTER: redis
+            HOST: redis://giteacache-master.cicd.svc.cluster.local:6379/0?pool_size=100&idle_timeout=180s
+          session:
+            PROVIDER: redis
+            PROVIDER_CONFIG: redis://giteacache-master.cicd.svc.cluster.local:6379/0?pool_size=100&idle_timeout=180s
+          queue:
+            TYPE: redis
+            CONN_STR: redis://giteacache-master.cicd.svc.cluster.local:6379/0?pool_size=100&idle_timeout=180s
+          # Attachments, LFS, avatars, packages, archives and Actions logs/artifacts go to MinIO;
+          # git repositories stay on the PVC.
+          storage:
+            STORAGE_TYPE: minio
+            MINIO_ENDPOINT: s3.${DOMAIN_NAME}
+            MINIO_BUCKET: gitea
+            MINIO_LOCATION: ${MINIO_SITE_REGION}
+            MINIO_USE_SSL: true
+            MINIO_BUCKET_LOOKUP: path
+            SERVE_DIRECT: false
+          oauth2_client:
+            ENABLE_AUTO_REGISTRATION: true
+            USERNAME: preferred_username
+            ACCOUNT_LINKING: auto
+          service:
+            DISABLE_REGISTRATION: false
+            ALLOW_ONLY_EXTERNAL_REGISTRATION: true
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: gitea-admin-password
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  username: gitea_admin
+                  password: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+        # GPG key for signed Gitea commits. Store the armored private key once in Vault KV v2 at
+        # `secret/gitea/gpg` (property `key`); the chart imports it with `gpg --import`.
+        - kind: ExternalSecret
+          name: gitea-signing-key
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: external-secrets-store-vault
+              kind: ClusterSecretStore
+            target:
+              creationPolicy: Owner
+            data:
+              - secretKey: privateKey
+                remoteRef:
+                  key: gitea/gpg
+                  property: key
+        # Shared runner registration token: read by Gitea (env above) and by the `gitea-runner` release.
+        - kind: ExternalSecret
+          name: gitea-runner-token
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshPolicy: CreatedOnce
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  token: "{{ .uuid }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: uuid-generator
+        # OIDC client secret generated in `iam` (see gitea-oidc-client above)
+        - kind: ExternalSecret
+          name: gitea-oidc-credential
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: external-secrets-store-iam
+              kind: SecretStore
+            target:
+              creationPolicy: Owner
+              template:
+                data:
+                  key: gitea
+                  secret: "{{ .clientSecret }}"
+            data:
+              - secretKey: clientSecret
+                remoteRef:
+                  key: gitea-oidc-client
+                  property: client-secret
+    data:
+      enabled: true
+      postgres:
+        enabled: true
+        instances:
+          - name: giteadb
+            replicas: 1
+            dataVolumeClaimSpec:
+              accessModes:
+                - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 5Gi
+        proxy:
+          pgBouncer:
+            replicas: 1
+        # The Percona operator needs the pgbackrest block even without schedules
+        backups:
+          enabled: true
+      redisreplication:
+        enabled: true
+        redisReplication:
+          name: giteacache
+          clusterSize: 1
+        storageSpec:
+          volumeClaimTemplate:
+            spec:
+              storageClassName: openebs-hostpath
+              accessModes:
+                - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 1Gi
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: gitea-runner
+  namespace: cicd
+spec:
+  interval: 10m0s
+  releaseName: gitea-runner
+  timeout: 15m0s
+  dependsOn:
+    # Same namespace: owns `gitea-runner-token` and the instance the runner registers with.
+    - name: gitea
+  chart:
+    spec:
+      interval: 5m
+      chart: gitea
+      version: 12.7.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  values:
+    # Same wrapper chart as `gitea`, with the server turned off and only the runner rendered.
+    gitea:
+      enabled: false
+    runner:
+      enabled: true
+      # Public URL: job containers run in their own Docker network and cannot resolve cluster DNS.
+      giteaRootURL: https://gitea.${DOMAIN_NAME}
+      existingSecret: gitea-runner-token
+      existingSecretKey: token
+      statefulset:
+        replicas: 1
+        persistence:
+          size: 5Gi
+        extraVolumes:
+          - name: ca-bundle
+            secret:
+              secretName: ca-issuer
+              items:
+                - key: ca.crt
+                  path: ca.crt
+        # The dind sidecar mounts the bundle too: job containers are started by the Docker daemon, so the
+        # `-v` source path in `container.options` below is resolved on the dind filesystem.
+        dind:
+          extraVolumeMounts:
+            - name: ca-bundle
+              mountPath: /etc/gitea-ca
+              readOnly: true
+        runner:
+          extraVolumeMounts:
+            - name: ca-bundle
+              mountPath: /etc/gitea-ca
+              readOnly: true
+          config: |
+            log:
+              level: debug
+            cache:
+              enabled: false
+            container:
+              require_docker: true
+              docker_timeout: 300s
+              # Job containers trust the private CA for Gitea (git checkout, Go, Node and OpenSSL
+              # clients). Other tooling (Python `requests`, Java) needs its own setting in the job.
+              options: >-
+                -v /etc/gitea-ca:/etc/gitea-ca:ro
+                -e GIT_SSL_CAINFO=/etc/gitea-ca/ca.crt
+                -e SSL_CERT_FILE=/etc/gitea-ca/ca.crt
+                -e NODE_EXTRA_CA_CERTS=/etc/gitea-ca/ca.crt
+              valid_volumes:
+                - /etc/gitea-ca
+          extraEnvs:
+            # Private CA, to reach the Gitea route. Job containers get it through `config` below.
+            - name: SSL_CERT_FILE
+              value: /etc/gitea-ca/ca.crt
+            - name: GITEA_RUNNER_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
