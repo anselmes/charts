@@ -42,8 +42,8 @@ password from the `password-generator` ClusterGenerator, so no credential is com
 Set the realm variables from `hack/samples/example.env` in `hack/samples/.env` (git-ignored). The
 Vault and MinIO samples read the same variables:
 
-| Variable                   | Purpose                                 |
-| -------------------------- | --------------------------------------- |
+| Variable                      | Purpose                                 |
+| ----------------------------- | --------------------------------------- |
 | `KEYCLOAK_REALM_NAME`         | Realm id and name shared by the clients |
 | `KEYCLOAK_REALM_DISPLAY_NAME` | Realm display name                      |
 
@@ -91,13 +91,13 @@ Applications register with Keycloak through `KeycloakOIDCClient` resources, rend
 Keycloak resource, so each `*-keycloak-client` release uses `targetNamespace: iam`. The client secret
 is generated in `iam` and synced into the application's namespace by a ClusterSecretStore:
 
-| Application | Sample                  | Client release           | Secret in the application namespace |
-| ----------- | ----------------------- | ------------------------ | ----------------------------------- |
-| Vault       | `ucp/vault.yaml`        | `vault-keycloak-client`  | `vault-oidc-client` in `ucp`        |
-| MinIO       | `optional/minio.yaml`   | `minio-keycloak-client`  | `minio-oidc-client` in `minio`      |
-| NetBox      | `ucp/netbox.yaml`       | `netbox-oidc-client`     | `netbox-oidc-credential` in `ucp`   |
-| MSR         | `harbor/msr.yaml`       | `msr-oidc-client`        | `msr-oidc-credential` in `cicd`     |
-| Gitea       | `harbor/gitea.yaml`     | `gitea-oidc-client`      | `gitea-oidc-credential` in `cicd`   |
+| Application | Sample                | Client release          | Secret in the application namespace |
+| ----------- | --------------------- | ----------------------- | ----------------------------------- |
+| Vault       | `ucp/vault.yaml`      | `vault-keycloak-client` | `vault-oidc-client` in `ucp`        |
+| MinIO       | `optional/minio.yaml` | `minio-keycloak-client` | `minio-oidc-client` in `minio`      |
+| NetBox      | `ucp/netbox.yaml`     | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`   |
+| MSR         | `harbor/msr.yaml`     | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`     |
+| Gitea       | `harbor/gitea.yaml`   | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`   |
 
 `harbor/keycloak.yaml` also creates the `external-secrets-store-iam` store and the read-only
 `oidc-client-reader` RBAC. The Role names each readable Secret, so add the Secret of any new client to
@@ -113,12 +113,12 @@ Group Membership mapper with token claim name `groups` and full group path off, 
 access token and userinfo) and makes it a realm default scope. The import creates the groups too, and
 both happen only when it creates a new realm.
 
-| Application | Admin groups                | How the application uses the claim                                                                                                                                                                                                  |
-| ----------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Vault       | `admins`, `vault-admins`    | The `admin` role accepts only users with one of these groups and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -method=oidc role=admin`.            |
-| NetBox      | `admins`, `netbox-admins`   | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for these groups and clears it for everyone else. A token without a `groups` claim loses superuser.          |
-| Gitea       | `gitea-admins` (only)       | `harbor/gitea.yaml` sets the OAuth source's `adminGroup`. Gitea accepts a single admin group, so, as with MSR, membership of `admins` alone gives no Gitea admin. |
-| MSR         | `msr-admins` (only)         | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin.     |
+| Application | Admin groups              | How the application uses the claim                                                                                                                                                                                           |
+| ----------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Vault       | `admins`, `vault-admins`  | The `admin` role accepts only users with one of these groups and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -method=oidc role=admin`.       |
+| NetBox      | `admins`, `netbox-admins` | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for these groups and clears it for everyone else. A token without a `groups` claim loses superuser.      |
+| Gitea       | `gitea-admins` (only)     | `harbor/gitea.yaml` sets the OAuth source's `adminGroup`. Gitea accepts a single admin group, so, as with MSR, membership of `admins` alone gives no Gitea admin.                                                            |
+| MSR         | `msr-admins` (only)       | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin. |
 
 1. The realm import creates the `groups` scope. On a realm that already existed, create it by hand:
    under Client scopes, create a scope `groups` of type Default and add a mapper of type Group
@@ -173,6 +173,31 @@ client scopes. Whenever the `minio` client is recreated, for example by renaming
 its `minio-oidc-client` release, the mapper is lost and the Console shows the same bare
 `Error from IDP` again. Re-add the mapper (step 1) and check the token under Evaluate (step 3).
 
+#### SAML scope on an existing realm
+
+The realm import creates the `saml` client scope, shared by every SAML client (SonarQube today), and the
+`sonar-administrators` group. On a realm that already existed, create them by hand in the Keycloak admin console:
+
+1. Under Client scopes, create a scope `saml` with protocol SAML and type Default. Turn on Display on consent
+   screen and turn off Include in token scope, as on `groups`.
+2. Open the scope, Mappers, Configure a new mapper, and add four mappers. The attribute name format is
+   Basic for all of them.
+
+   | Name       | Mapper type   | Setting                                         | SAML attribute name                              |
+   | ---------- | ------------- | ----------------------------------------------- | ------------------------------------------------ |
+   | `username` | User Property | Property `username`                             | `username`                                       |
+   | `name`     | User Property | Property `firstName`                            | `name`                                           |
+   | `email`    | User Property | Property `email`                                | `email`                                          |
+   | `groups`   | Group list    | Single Group Attribute off, Full group path off | Group attribute name `groups` (default `member`) |
+
+3. On the Client scopes list, set the Assigned type of `saml` to Default, so that every new SAML client
+   gets it. A client that already exists, such as `sonarqube`, needs it under Clients, the client, Client
+   scopes, Add client scope, Default. Keycloak's built-in `saml_organization` scope can stay as it is.
+4. Under Groups, open `admins`, create the subgroup `sonar-administrators`, and add the SonarQube
+   administrators to it. SonarQube treats that exact name as its admin group.
+5. Check the result under Clients, `sonarqube`, Client scopes, Evaluate. Pick a user and generate the SAML
+   assertion: it must contain `username`, `name`, `email` and `groups`.
+
 ## Infra Services
 
 Vault (OpenBao) auto-unseals with a NetHSM through PKCS#11 and initializes itself from the
@@ -181,11 +206,11 @@ root token is generated. It also registers Keycloak as an OIDC login, so apply t
 Services section first. Set the NetHSM variables from `hack/samples/example.env` in
 `hack/samples/.env` (git-ignored) before applying anything below:
 
-| Variable                     | Purpose                                                |
-| ---------------------------- | ------------------------------------------------------ |
-| `NETHSM_ADDRESS`             | NetHSM host or `host:port` reachable from the cluster  |
-| `NETHSM_OPERATOR_USERNAME`   | NetHSM user with the Operator role                     |
-| `NETHSM_OPERATOR_PASSPHRASE` | That user's passphrase, used as the seal `pin`         |
+| Variable                     | Purpose                                               |
+| ---------------------------- | ----------------------------------------------------- |
+| `NETHSM_ADDRESS`             | NetHSM host or `host:port` reachable from the cluster |
+| `NETHSM_OPERATOR_USERNAME`   | NetHSM user with the Operator role                    |
+| `NETHSM_OPERATOR_PASSPHRASE` | That user's passphrase, used as the seal `pin`        |
 
 The NetHSM must be version 5.0 or later and hold the key `bao-root-rsa`
 (`RSA_Decryption_OAEP_SHA256`) with a `label` set to `bao-root-rsa`. The PKCS#11 library matches
@@ -214,11 +239,11 @@ envsubst < hack/samples/ucp/netbox.yaml | kubectl apply -f -
 `COMPOSE_PROFILES` in `example.env` defaults to `softhsm`. Pick one profile at a time; the Cosmian
 profiles publish the same ports.
 
-| Profile       | Runs                                         | Platforms     | Status                         |
-| ------------- | -------------------------------------------- | ------------- | ------------------------------ |
-| `softhsm`     | Cosmian KMS with SoftHSM2 behind it          | arm64, amd64  | Same steps as the tested setup |
-| `nethsm`      | Cosmian KMS with a NetHSM test instance      | amd64 only    | Untested                       |
-| `nethsm-only` | The NetHSM test instance, no Cosmian         | amd64 only    | Existing service               |
+| Profile       | Runs                                    | Platforms    | Status                         |
+| ------------- | --------------------------------------- | ------------ | ------------------------------ |
+| `softhsm`     | Cosmian KMS with SoftHSM2 behind it     | arm64, amd64 | Same steps as the tested setup |
+| `nethsm`      | Cosmian KMS with a NetHSM test instance | amd64 only   | Untested                       |
+| `nethsm-only` | The NetHSM test instance, no Cosmian    | amd64 only   | Existing service               |
 
 ```shell
 docker compose -f hack/samples/compose.yml --profile softhsm up -d --build
@@ -279,13 +304,13 @@ envsubst < hack/samples/harbor/sonarqube.yaml | kubectl apply -f -
 (`gitea.enabled: false`, `runner.enabled: true`). Both sit in `cicd`; the runner depends on the server.
 Apply `harbor/keycloak.yaml`, `ucp/vault.yaml` and `optional/minio.yaml` first.
 
-| Part         | How it is wired                                                                                                                                                                              |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Part         | How it is wired                                                                                                                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | OIDC         | `gitea-oidc-client` (in `iam`) registers the Keycloak client `gitea`. The server registers an OAuth source `keycloak` with `admin-group gitea-admins` (see Groups claim). Redirect URI: `/user/oauth2/keycloak/callback`. |
-| Database     | The `data` subchart creates Postgres (`gitea-postgres-primary`) and Redis (`giteacache-master`). The password comes from `gitea-postgres-pguser-gitea-postgres`.                              |
-| S3 (MinIO)   | `gitea-credentials` and `gitea-object-store` (in `minio`) create the `gitea` bucket and user. Gitea stores attachments, LFS, avatars, packages and Actions data there; repositories stay on the PVC. |
-| Runner token | `gitea-runner-token` is a UUID from `uuid-generator`. The server reads it as `GITEA_RUNNER_REGISTRATION_TOKEN` and the runner uses it to register. If runners do not register, check this first. |
-| Runner CA    | The runner, its Docker-in-Docker sidecar and the job containers mount `ca.crt` from the `ca-issuer` secret, so jobs trust the private CA. The runner pod is privileged: `cicd` must allow it.   |
+| Database     | The `data` subchart creates Postgres (`gitea-postgres-primary`) and Redis (`giteacache-master`). The password comes from `gitea-postgres-pguser-gitea-postgres`.                                                          |
+| S3 (MinIO)   | `gitea-credentials` and `gitea-object-store` (in `minio`) create the `gitea` bucket and user. Gitea stores attachments, LFS, avatars, packages and Actions data there; repositories stay on the PVC.                      |
+| Runner token | `gitea-runner-token` is a UUID from `uuid-generator`. The server reads it as `GITEA_RUNNER_REGISTRATION_TOKEN` and the runner uses it to register. If runners do not register, check this first.                          |
+| Runner CA    | The runner, its Docker-in-Docker sidecar and the job containers mount `ca.crt` from the `ca-issuer` secret, so jobs trust the private CA. The runner pod is privileged: `cicd` must allow it.                             |
 
 #### Commit signing key
 
@@ -305,6 +330,29 @@ The key has no passphrase because the init container cannot prompt. Do not reuse
 The `external-secrets` Vault policy already covers `secret/data/*`, and the
 `external-secrets-store-vault` ClusterSecretStore allows every namespace unless you restrict its
 `conditions` (then add `cicd`).
+
+### SonarQube
+
+`harbor/sonarqube.yaml` installs SonarQube Server Enterprise in `cicd`. It needs a licence (entered in the
+UI) for the agentic features.
+
+| Part        | Wiring                                                                                                                                                                                                                                  |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SSO         | SonarQube has no OIDC provider, so it uses SAML. `sonarqube-saml-client` (in `iam`) registers the Keycloak client `sonarqube`; the generic `saml` client scope in `keycloak.yaml` maps the attributes (reusable by other SAML clients). |
+| Admins      | Members of the Keycloak group `sonar-administrators` (child of `admins`) become SonarQube administrators through the `groups` attribute.                                                                                                |
+| Database    | The `data` subchart creates Postgres (`sonarqube-postgres-primary`); the password comes from `sonarqube-postgres-pguser-sonarqube-postgres`.                                                                                            |
+| S3 (MinIO)  | `sonarqube-credentials` and `sonarqube-object-store` (in `minio`) create the `sonarqube` bucket and user for Vortex context storage and the orchestrator job store.                                                                     |
+| Route       | `sonarqube-http-route` (the `gateway` chart with only a route) attaches an HTTPRoute to the ListenerSet; the SonarQube chart's own HTTPRoute is off because it can only attach to a `Gateway`.                                          |
+| MCP, agents | The hosted MCP server, Vortex, the Agent Orchestrator and the Hunter agent are on. The Remediation agent is off: it needs a GitHub App integration.                                                                                     |
+
+On a realm that already existed, create the `saml` scope by hand first (see Keycloak, SAML scope on an
+existing realm). The SAML login needs the public certificate of the Keycloak realm, which the `sonarqube-saml` ExternalSecret
+reads from Vault at `secret/sonarqube/saml`, property `certificate`. Store the base64 body without the
+`BEGIN`/`END` lines (Keycloak: Realm settings, Keys, RS256, Certificate):
+
+```shell
+bao kv put secret/sonarqube/saml certificate="<base64 certificate>"
+```
 
 ## Workload
 
@@ -348,12 +396,12 @@ bao write auth/kubernetes/role/minio-kes \
 
 The file reads these variables from `hack/samples/.env`:
 
-| Variable            | Purpose                                              |
-| ------------------- | ---------------------------------------------------- |
-| `DOMAIN_NAME`       | Base domain of the `minio`, `s3` and `iam` hostnames |
-| `KEYCLOAK_REALM_NAME`  | Keycloak realm that the `minio` client is created in |
-| `MINIO_SITE_NAME`   | Site name reported by the object store               |
-| `MINIO_SITE_REGION` | Site region reported by the object store             |
+| Variable              | Purpose                                              |
+| --------------------- | ---------------------------------------------------- |
+| `DOMAIN_NAME`         | Base domain of the `minio`, `s3` and `iam` hostnames |
+| `KEYCLOAK_REALM_NAME` | Keycloak realm that the `minio` client is created in |
+| `MINIO_SITE_NAME`     | Site name reported by the object store               |
+| `MINIO_SITE_REGION`   | Site region reported by the object store             |
 
 Apply the file with `envsubst` and an explicit variable list. A bare `envsubst` blanks
 `${MINIO_KES_IDENTITY}`, which KES expands itself at startup from the identity the operator injects.
@@ -392,4 +440,4 @@ Keycloak sign-in.
 ```shell
 envsubst < hack/samples/optional/cloudflare.yaml | kubectl apply -f -
 envsubst < hack/samples/optional/netbird.yaml | kubectl apply -f -
-````
+```
