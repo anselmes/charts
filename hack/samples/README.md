@@ -93,11 +93,12 @@ is generated in `iam` and synced into the application's namespace by a ClusterSe
 
 | Application | Sample                | Client release          | Secret in the application namespace |
 | ----------- | --------------------- | ----------------------- | ----------------------------------- |
-| Vault       | `ucp/vault.yaml`      | `vault-keycloak-client` | `vault-oidc-client` in `ucp`        |
-| MinIO       | `optional/minio.yaml` | `minio-keycloak-client` | `minio-oidc-client` in `minio`      |
-| NetBox      | `ucp/netbox.yaml`     | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`   |
-| MSR         | `harbor/msr.yaml`     | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`     |
+| Coder       | `harbor/coder.yaml`   | `coder-oidc-client`     | `coder-oidc-credential` in `cicd`   |
 | Gitea       | `harbor/gitea.yaml`   | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`   |
+| MinIO       | `optional/minio.yaml` | `minio-keycloak-client` | `minio-oidc-client` in `minio`      |
+| MSR         | `harbor/msr.yaml`     | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`     |
+| NetBox      | `ucp/netbox.yaml`     | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`   |
+| Vault       | `ucp/vault.yaml`      | `vault-keycloak-client` | `vault-oidc-client` in `ucp`        |
 
 `harbor/keycloak.yaml` also creates the `external-secrets-store-iam` store and the read-only
 `oidc-client-reader` RBAC. The Role names each readable Secret, so add the Secret of any new client to
@@ -107,30 +108,31 @@ realm exist, and the Vault release depends on `vault-keycloak-client`, so apply
 
 #### Groups claim
 
-Vault, NetBox, MSR and Gitea take admin rights from the `groups` claim of the token. `KeycloakOIDCClient`
+Vault, NetBox, MSR, Gitea and Coder take admin rights from the `groups` claim of the token. `KeycloakOIDCClient`
 has no client-scope or mapper fields, so the realm import creates a `groups` client scope instead (a
 Group Membership mapper with token claim name `groups` and full group path off, in the ID token,
 access token and userinfo) and makes it a realm default scope. The import creates the groups too, and
 both happen only when it creates a new realm.
 
-| Application | Admin groups              | How the application uses the claim                                                                                                                                                                                           |
-| ----------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Vault       | `admins`, `vault-admins`  | The `admin` role accepts only users with one of these groups and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -method=oidc role=admin`.       |
-| NetBox      | `admins`, `netbox-admins` | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for these groups and clears it for everyone else. A token without a `groups` claim loses superuser.      |
-| Gitea       | `gitea-admins` (only)     | `harbor/gitea.yaml` sets the OAuth source's `adminGroup`. Gitea accepts a single admin group, so, as with MSR, membership of `admins` alone gives no Gitea admin.                                                            |
-| MSR         | `msr-admins` (only)       | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin. |
+| Application | Admin groups              | How the application uses the claim                                                                                                                                                                                                    |
+| ----------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Coder       | `admins`, `coder-admins`  | `harbor/coder.yaml` maps both groups to the `owner` role (`CODER_OIDC_USER_ROLE_MAPPING`). Role sync is a Coder Premium/Enterprise feature; without a licence the mapping is ignored and the first user to sign in becomes the owner. |
+| Gitea       | `gitea-admins` (only)     | `harbor/gitea.yaml` sets the OAuth source's `adminGroup`. Gitea accepts a single admin group, so, as with MSR, membership of `admins` alone gives no Gitea admin.                                                                     |
+| MSR         | `msr-admins` (only)       | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin.          |
+| NetBox      | `admins`, `netbox-admins` | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for these groups and clears it for everyone else. A token without a `groups` claim loses superuser.               |
+| Vault       | `admins`, `vault-admins`  | The `admin` role accepts only users with one of these groups and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -method=oidc role=admin`.                |
 
 1. The realm import creates the `groups` scope. On a realm that already existed, create it by hand:
    under Client scopes, create a scope `groups` of type Default and add a mapper of type Group
    Membership with token claim name `groups` and full group path turned off, adding the claim to
    the ID token and to userinfo.
-2. Under Clients, open `vault`, `netbox`, `msr` or `gitea`, then Client scopes, and check that `groups` is a
+2. Under Clients, open `vault`, `netbox`, `msr`, `gitea` or `coder`, then Client scopes, and check that `groups` is a
    Default scope. On a realm that already existed, add it. A client recreated on such a realm needs
    this step again.
 3. Under Groups, add your users to the groups of the table. `vault-admins`, `netbox-admins`,
-   `gitea-admins` and `msr-admins` are subgroups of `admins`, which the import creates. On a realm that already existed,
-   create the missing subgroup under `admins`. Membership of `admins` grants admin on Vault and
-   NetBox at once, but not on Gitea or MSR, which need `admins/gitea-admins` and `admins/msr-admins`. MinIO needs `admins/consoleAdmin`
+   `gitea-admins`, `coder-admins` and `msr-admins` are subgroups of `admins`, which the import creates. On a realm that already existed,
+   create the missing subgroup under `admins`. Membership of `admins` grants admin on Vault,
+   NetBox and Coder at once, but not on Gitea or MSR, which need `admins/gitea-admins` and `admins/msr-admins`. MinIO needs `admins/consoleAdmin`
    on top (see MinIO policy mapping).
 4. Check the result under Clients, the client, Client scopes, Evaluate. Pick a user and open the
    generated ID token: it must contain the expected `groups`, for example `"groups": ["msr-admins"]`.
@@ -297,6 +299,21 @@ envsubst < hack/samples/harbor/coder.yaml | kubectl apply -f -
 envsubst < hack/samples/harbor/gitea.yaml | kubectl apply -f -
 envsubst < hack/samples/harbor/sonarqube.yaml | kubectl apply -f -
 ```
+
+### Coder
+
+`harbor/coder.yaml` installs Coder in `cicd`. The `coder` chart wraps the upstream chart of the same name, so
+upstream settings sit one level deeper than usual (`coder.coder.*`).
+
+| Part     | Wiring                                                                                                                                                                                                                                   |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OIDC     | `coder-oidc-client` (in `iam`) registers the Keycloak client `coder`. Redirect URI: `/api/v2/users/oidc/callback`. The `CODER_OIDC_*` variables read the client ID and secret from `coder-oidc-credential`. No email domain is enforced. |
+| Admins   | Members of `admins` or `coder-admins` become owners (see Groups claim).                                                                                                                                                                  |
+| Database | The `data` subchart creates Postgres (`coder-postgres-primary`); `CODER_PG_CONNECTION_URL` is built from `coder-postgres-pguser-coder-postgres`, with `search_path` set to the schema the operator creates.                              |
+| Route    | The chart's own HTTPRoute (`coder.coder.httproute`) attaches to the shared ListenerSet. The Service is `ClusterIP`.                                                                                                                      |
+
+Workspace apps on subdomains are not set up: they need `CODER_WILDCARD_ACCESS_URL`, `httproute.wildcardHost`
+and a wildcard listener on the ListenerSet.
 
 ### Gitea
 
