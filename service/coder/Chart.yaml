@@ -1,0 +1,19 @@
+---
+apiVersion: v2
+name: coder
+type: application
+description: A Helm chart that deploys Coder and its dependencies.
+version: 2.40.0
+dependencies:
+  - name: coder
+    repository: oci://ghcr.io/coder/chart
+    version: 2.40.0
+  - alias: secret
+    name: eso
+    repository: oci://ghcr.io/labsonline/charts
+    version: 2.15.0
+    condition: secret.enabled
+  - name: data
+    repository: oci://ghcr.io/labsonline/charts
+    version: 1.0.1
+    condition: data.postgres.enabled
