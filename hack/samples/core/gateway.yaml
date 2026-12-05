@@ -45,20 +45,6 @@ spec:
                 from: All
               kinds:
                 - kind: HTTPRoute
-    # Port 80 lives on the Gateway itself, while the app routes attach to the ListenerSet, so
-    # nothing else answers plain HTTP. Redirect every HTTP request to HTTPS.
-    routes:
-      - name: https-redirect
-        kind: HTTPRoute
-        rules:
-          - filters:
-              - type: RequestRedirect
-                requestRedirect:
-                  scheme: https
-                  statusCode: 301
-        listeners:
-          - name: default-gateway
-            sectionName: http
     listenerSet:
       gatewayRef:
         name: default-gateway
@@ -96,3 +82,17 @@ spec:
             certificateRefs:
               - name: default-gw-cert
                 issuer: ca-issuer
+    # Port 80 lives on the Gateway itself, while the app routes attach to the ListenerSet, so
+    # nothing else answers plain HTTP. Redirect every HTTP request to HTTPS.
+    routes:
+      - name: https-redirect
+        kind: HTTPRoute
+        rules:
+          - filters:
+              - type: RequestRedirect
+                requestRedirect:
+                  scheme: https
+                  statusCode: 301
+        listeners:
+          - name: default-gateway
+            sectionName: http
