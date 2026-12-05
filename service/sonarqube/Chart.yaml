@@ -1,0 +1,19 @@
+---
+apiVersion: v2
+name: sonarqube
+type: application
+description: A Helm chart that deploys various sonarqube and its dependencies.
+version: 2026.5.1008
+dependencies:
+  - name: sonarqube
+    repository: https://sonarsource.github.io/helm-chart-sonarqube
+    version: 2026.5.1008
+  - alias: secret
+    name: eso
+    repository: oci://ghcr.io/labsonline/charts
+    version: 2.15.0
+    condition: secret.enabled
+  - name: data
+    repository: oci://ghcr.io/labsonline/charts
+    version: 1.0.1
+    condition: data.postgres.enabled
