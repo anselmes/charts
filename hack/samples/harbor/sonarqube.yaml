@@ -1,0 +1,551 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: sonarqube-saml-client
+  namespace: iam
+spec:
+  interval: 10m0s
+  releaseName: sonarqube-saml-client
+  timeout: 15m0s
+  dependsOn:
+    - name: keycloak
+      namespace: iam
+  chart:
+    spec:
+      interval: 5m
+      chart: keycloak
+      version: 26.8.2
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    keycloak:
+      enabled: false
+    clients:
+      - type: KeycloakSAMLClient
+        name: sonarqube
+        keycloakRef: keycloak
+        realmRef: ${KEYCLOAK_REALM_NAME}
+        client:
+          enabled: true
+          displayName: SonarQube
+          appUrl: https://sonarqube.${DOMAIN_NAME}
+          # Assertion consumer service of SonarQube.
+          redirectUris:
+            - https://sonarqube.${DOMAIN_NAME}/oauth2/callback/saml
+          nameIdFormat: username
+          forcePostBinding: true
+          frontChannelLogout: true
+          signAssertions: true
+          signDocuments: true
+          # SonarQube only signs requests when `sonar.auth.saml.signature.enabled` is set.
+          clientSignatureRequired: false
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: sonarqube-credentials
+  namespace: minio
+spec:
+  interval: 10m0s
+  releaseName: sonarqube-credentials
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+  chart:
+    spec:
+      interval: 5m
+      chart: eso
+      version: 2.15.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  values:
+    externalSecrets:
+      - name: sonarqube-minio-secret
+        externalSecretSpec:
+          refreshPolicy: CreatedOnce
+          target:
+            creationPolicy: Orphan
+            immutable: true
+            template:
+              data:
+                PASSWORD: "{{ .password }}"
+          dataFrom:
+            - sourceRef:
+                generatorRef:
+                  apiVersion: generators.external-secrets.io/v1alpha1
+                  kind: ClusterGenerator
+                  name: password-generator
+      # S3 credentials for the SonarQube pods. One bucket serves Vortex context storage, the
+      # orchestrator job store and the Hunter agent. The keys are the env var names the server
+      # (`SONAR_AGENTIC_*`), Vortex (`SONAR_AGENTIC_STORAGE_*`) and the orchestrator
+      # (`AGENTIC_STORAGE_*`) read. The access key is the MinIO user created by `sonarqube-object-store`.
+      - name: sonarqube-agentic-storage
+        namespace: cicd
+        hook: post-install,post-upgrade
+        externalSecretSpec:
+          refreshInterval: 1h
+          secretStoreRef:
+            name: sonarqube-minio-secret-store
+            kind: SecretStore
+          target:
+            creationPolicy: Owner
+            template:
+              data:
+                SONAR_AGENTIC_STORAGE_ACCESS_KEY: sonarqube
+                SONAR_AGENTIC_STORAGE_SECRET_KEY: "{{ .PASSWORD }}"
+                SONAR_AGENTIC_ORCHESTRATOR_STORAGE_ACCESS_KEY: sonarqube
+                SONAR_AGENTIC_ORCHESTRATOR_STORAGE_SECRET_KEY: "{{ .PASSWORD }}"
+                AGENTIC_STORAGE_ACCESS_KEY: sonarqube
+                AGENTIC_STORAGE_SECRET_KEY: "{{ .PASSWORD }}"
+          data:
+            - secretKey: PASSWORD
+              remoteRef:
+                key: sonarqube-minio-secret
+                property: PASSWORD
+    storeAccess:
+      - name: sonarqube-minio-reader
+        resourceNames:
+          - sonarqube-minio-secret
+        serviceAccount:
+          name: sonarqube-minio-reader
+          namespace: cicd
+    secretStores:
+      - kind: SecretStore
+        name: sonarqube-minio-secret-store
+        namespace: cicd
+        provider:
+          kubernetes:
+            remoteNamespace: minio
+            server:
+              caProvider:
+                type: ConfigMap
+                name: kube-root-ca.crt
+                key: ca.crt
+            auth:
+              serviceAccount:
+                name: sonarqube-minio-reader
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: sonarqube-object-store
+  namespace: minio
+spec:
+  interval: 10m0s
+  releaseName: sonarqube-object-store
+  timeout: 15m0s
+  dependsOn:
+    - name: minio
+      namespace: minio
+    - name: minio-operator
+      namespace: operators
+    - name: sonarqube-credentials
+  chart:
+    spec:
+      interval: 5m
+      chart: aistor
+      version: 1.2.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  values:
+    job:
+      enabled: true
+      # Names are prefixed `sonarqube-` so they do not collide with the other object-store releases
+      # in the same namespace.
+      name: sonarqube-create-minio-bucket-job
+      commands:
+        - name: create-sonarqube-bucket
+          command:
+            - mc
+            - mb
+            - myminio/sonarqube
+        - name: add-minio-user
+          op: admin/user/add
+          args:
+            user: sonarqube
+            password: $(PASSWORD)
+          env:
+            - name: PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sonarqube-minio-secret
+                  key: PASSWORD
+        - name: create-minio-policy
+          op: admin/policy/create
+          args:
+            name: sonarqubeBucketAccess
+            policy: /policies/bucket-policy.json
+          volumeMounts:
+            - name: policies
+              mountPath: /policies
+          volumes:
+            - name: policies
+              configMap:
+                name: sonarqube-minio-policies
+                items:
+                  - key: bucket-policy.json
+                    path: bucket-policy.json
+        - name: attach-minio-policy
+          op: admin/policy/attach
+          dependsOn:
+            - add-minio-user
+            - create-minio-policy
+          args:
+            policy: sonarqubeBucketAccess
+            user: sonarqube
+      serviceAccountName:
+        create: true
+        name: sonarqube-minio-job
+      config:
+        create: true
+        name: sonarqube-minio-policies
+        policy: |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["s3:*"],
+                "Resource": [
+                  "arn:aws:s3:::sonarqube",
+                  "arn:aws:s3:::sonarqube/*"
+                ]
+              }
+            ]
+          }
+      objectStore:
+        name: minio
+        policy:
+          enabled: true
+          policies:
+            - consoleAdmin
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: sonarqube
+  namespace: cicd
+spec:
+  interval: 10m0s
+  releaseName: sonarqube
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+    - name: sonarqube-saml-client
+      namespace: iam
+    - name: external-secrets-store-vault
+      namespace: ucp
+    - name: sonarqube-credentials
+      namespace: minio
+    - name: sonarqube-object-store
+      namespace: minio
+    - name: operator
+      namespace: operators
+    - name: trust
+      namespace: cert-manager
+  chart:
+    spec:
+      interval: 5m
+      chart: sonarqube
+      version: 2026.5.1008
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    sonarqube:
+      fullnameOverride: sonarqube
+      # The agent runtimes, the Vortex service and the hosted MCP server need Enterprise. The licence
+      # is entered in the UI (Administration > Configuration > License Manager).
+      edition: enterprise
+      replicaCount: 1
+      # Sysctl and chown init containers need root, which the restricted namespace does not allow.
+      initSysctl:
+        enabled: false
+      initFs:
+        enabled: false
+      # Private CA bundle for the S3 endpoint (the Keycloak SAML flow needs no TLS from the pod).
+      # Every file in the secret is imported into the JVM trust store; `ca-issuer` holds `ca.crt` only.
+      caCerts:
+        enabled: true
+        secret: ca-issuer
+      monitoringPasscodeSecretName: sonarqube-monitoring
+      monitoringPasscodeSecretKey: passcode
+      # Disabled: the chart's HTTPRoute can only attach to a `Gateway`, and the HTTPS listeners are on the
+      # `default-gateway-listeners` ListenerSet. `sonarqube-http-route` below renders the route instead.
+      httproute:
+        enabled: false
+      # Postgres comes from the `data` subchart (see `data` below). The password is in the secret the
+      # Percona operator creates for the default user.
+      jdbcOverwrite:
+        enabled: true
+        # PostgreSQL 15+ denies CREATE on `public` to non-owners; the operator creates a schema named
+        # after the user and owned by it.
+        jdbcUrl: jdbc:postgresql://sonarqube-postgres-primary.cicd.svc.cluster.local:5432/sonarqube-postgres?currentSchema=sonarqube-postgres&sslmode=require
+        jdbcUsername: sonarqube-postgres
+        jdbcSecretName: sonarqube-postgres-pguser-sonarqube-postgres
+        jdbcSecretPasswordKey: password
+      # Holds `secret.properties` with the Keycloak realm certificate (see `sonarqube-saml` below).
+      sonarSecretProperties: sonarqube-saml
+      # Credentials arrive as env vars from `sonarqube-agentic-storage`; the server only honours an env
+      # override for an agentic property that is declared in sonar.properties, hence the empty keys.
+      extraConfig:
+        secrets:
+          - sonarqube-agentic-storage
+      sonarProperties:
+        sonar.core.serverBaseURL: https://sonarqube.${DOMAIN_NAME}
+        # SAML with Keycloak. The IdP certificate is in `sonarqube-saml` (`sonar.auth.saml.certificate.secured`).
+        sonar.auth.saml.enabled: "true"
+        sonar.auth.saml.applicationId: sonarqube
+        sonar.auth.saml.providerName: Keycloak
+        sonar.auth.saml.providerId: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}
+        sonar.auth.saml.loginUrl: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}/protocol/saml
+        # Attribute names come from the `saml` client scope in keycloak.yaml.
+        sonar.auth.saml.user.login: username
+        sonar.auth.saml.user.name: name
+        sonar.auth.saml.user.email: email
+        # Group names are bare, so members of the Keycloak group `sonar-administrators` (child of
+        # `admins`) become SonarQube administrators.
+        sonar.auth.saml.group.name: groups
+        # Vortex context storage and the orchestrator job store: same bucket, separate prefixes.
+        sonar.agentic.storage.type: S3
+        sonar.agentic.storage.bucket: sonarqube
+        sonar.agentic.storage.region: ${MINIO_SITE_REGION}
+        sonar.agentic.storage.endpoint: https://s3.${DOMAIN_NAME}
+        sonar.agentic.storage.path-style-access: "true"
+        sonar.agentic.storage.access-key: ""
+        sonar.agentic.storage.secret-key: ""
+        sonar.agentic.orchestrator.storage.type: S3
+        sonar.agentic.orchestrator.storage.bucket: sonarqube
+        sonar.agentic.orchestrator.storage.region: ${MINIO_SITE_REGION}
+        sonar.agentic.orchestrator.storage.endpoint: https://s3.${DOMAIN_NAME}
+        sonar.agentic.orchestrator.storage.path-style-access: "true"
+        sonar.agentic.orchestrator.storage.key-prefix: jobs/
+        sonar.agentic.orchestrator.storage.access-key: ""
+        sonar.agentic.orchestrator.storage.secret-key: ""
+      # Instance secret that `derive-keys.sh` expands into the per-component signing keys.
+      agenticSigningSecret:
+        existingSecret: sonarqube-agentic-instance
+        key: instance-secret
+      # Hosted MCP server, wired into SonarQube through SONAR_MCP_ENABLED / SONAR_MCP_SERVERURL.
+      mcp:
+        enabled: true
+      vortexAnalysis:
+        enabled: true
+        storage:
+          type: S3
+          bucket: sonarqube
+          region: ${MINIO_SITE_REGION}
+          endpoint: https://s3.${DOMAIN_NAME}
+          pathStyleAccess: true
+          existingSecret: sonarqube-agentic-storage
+        # Private CA for the S3 endpoint.
+        env:
+          - name: SSL_CERT_FILE
+            value: /etc/sonarqube-ca/ca.crt
+        extraVolumes:
+          - name: ca-bundle
+            secret:
+              secretName: ca-issuer
+              items:
+                - key: ca.crt
+                  path: ca.crt
+        extraVolumeMounts:
+          - name: ca-bundle
+            mountPath: /etc/sonarqube-ca
+            readOnly: true
+      agentOrchestrator:
+        enabled: true
+        scheduler:
+          enabled: true
+        storage:
+          type: S3
+          bucket: sonarqube
+          region: ${MINIO_SITE_REGION}
+          endpoint: https://s3.${DOMAIN_NAME}
+          pathStyle: true
+          existingSecret: sonarqube-agentic-storage
+        env:
+          - name: SSL_CERT_FILE
+            value: /etc/sonarqube-ca/ca.crt
+        extraVolumes:
+          - name: ca-bundle
+            secret:
+              secretName: ca-issuer
+              items:
+                - key: ca.crt
+                  path: ca.crt
+        extraVolumeMounts:
+          - name: ca-bundle
+            mountPath: /etc/sonarqube-ca
+            readOnly: true
+      hunterAgent:
+        enabled: true
+      # The subchart installs a privileged, host-mutating gVisor DaemonSet by default when an agent
+      # runtime is on; keep the sandbox out of the sandbox cluster.
+      gvisor:
+        enabled: false
+      # Needs a GitHub App DevOps integration to open pull requests, which this sandbox does not have.
+      remediationAgent:
+        enabled: false
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: sonarqube-monitoring
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshPolicy: CreatedOnce
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  passcode: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+        # 36 characters, above the 32 bytes the signing secret needs. The chart's key-derivation hook Job
+        # (pre-install, weight 0) mounts this secret, while the `eso` hook Jobs default to weight 10 and
+        # would only run after it: a deadlock. A lower weight creates the ExternalSecret first.
+        - kind: ExternalSecret
+          name: sonarqube-agentic-instance
+          hook: pre-install,pre-upgrade
+          hookWeight: -10
+          externalSecretSpec:
+            refreshPolicy: CreatedOnce
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  instance-secret: "{{ .uuid }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: uuid-generator
+        # TODO: replace the Vault copy with cert-manager. Issue the realm key with a `Certificate` in `iam`,
+        # load it in the realm through an `rsa` key provider (keycloak.yaml), and read the certificate from
+        # that secret with a Kubernetes SecretStore, as the MinIO stores do.
+        # Public certificate of the Keycloak realm, as the bare base64 body without the BEGIN/END lines
+        # (Keycloak: realm settings, Keys, RS256, Certificate). Store it once in Vault KV v2 at
+        # `secret/sonarqube/saml` (property `certificate`).
+        - kind: ExternalSecret
+          name: sonarqube-saml
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: external-secrets-store-vault
+              kind: ClusterSecretStore
+            target:
+              creationPolicy: Owner
+              template:
+                data:
+                  secret.properties: "sonar.auth.saml.certificate.secured={{ .certificate }}"
+            data:
+              - secretKey: certificate
+                remoteRef:
+                  key: sonarqube/saml
+                  property: certificate
+    data:
+      postgres:
+        enabled: true
+        instances:
+          - name: sonarqubedb
+            replicas: 1
+            dataVolumeClaimSpec:
+              accessModes:
+                - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 5Gi
+        proxy:
+          pgBouncer:
+            replicas: 1
+        # The Percona operator needs the pgbackrest block even without schedules
+        backups:
+          enabled: true
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: sonarqube-http-route
+  namespace: cicd
+spec:
+  interval: 10m0s
+  releaseName: sonarqube-http-route
+  timeout: 15m0s
+  dependsOn:
+    - name: gateway
+      namespace: kube-system
+    - name: sonarqube
+  chart:
+    spec:
+      interval: 5m
+      chart: gateway
+      version: 1.2.3
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    # The chart renders a default `Gateway` unless `gateways` is empty; only the route is wanted here.
+    gateways: []
+    routes:
+      - name: sonarqube
+        kind: HTTPRoute
+        hostnames:
+          - sonarqube.${DOMAIN_NAME}
+        rules:
+          - backendRefs:
+              - kind: Service
+                name: sonarqube
+                port: 9000
+        listeners:
+          - name: default-gateway-listeners
+            namespace: kube-system
+            kind: ListenerSet

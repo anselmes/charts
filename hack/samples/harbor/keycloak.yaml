@@ -81,7 +81,7 @@ spec:
             # Supplying clientScopes would otherwise skip Keycloak's built-in scopes
             # (profile, email, roles, web-origins, acr, basic).
             CreateDefaultClientScopes: "true"
-          # Vault, NetBox and MSR read the `groups` claim. The MinIO `policy` mapper stays a manual step
+          # The MinIO `policy` mapper stays a manual step
           # on the `minio` client (see README): the realm import does not define clients.
           clientScopes:
             - name: groups
@@ -96,24 +96,63 @@ spec:
                   protocolMapper: oidc-group-membership-mapper
                   config:
                     claim.name: groups
-                    # Bare names: MSR matches `msr-admins`, Vault and NetBox match `admins`.
+                    # Bare names: MSR matches `msr-admins`.
                     full.path: "false"
                     id.token.claim: "true"
                     access.token.claim: "true"
                     userinfo.token.claim: "true"
+            # Attributes every SAML client gets: `username`, `name`, `email` and `groups`.
+            # SAML clients created by the operator carry no mappers of their own.
+            # Group names are bare, as in the OIDC `groups` scope.
+            - name: saml
+              protocol: saml
+              attributes:
+                include.in.token.scope: "false"
+                display.on.consent.screen: "true"
+              protocolMappers:
+                - name: username
+                  protocol: saml
+                  protocolMapper: saml-user-property-mapper
+                  config:
+                    user.attribute: username
+                    attribute.name: username
+                    attribute.nameformat: Basic
+                - name: name
+                  protocol: saml
+                  protocolMapper: saml-user-property-mapper
+                  config:
+                    # Script mappers are disabled by default, so the display name is the first name.
+                    user.attribute: firstName
+                    attribute.name: name
+                    attribute.nameformat: Basic
+                - name: email
+                  protocol: saml
+                  protocolMapper: saml-user-property-mapper
+                  config:
+                    user.attribute: email
+                    attribute.name: email
+                    attribute.nameformat: Basic
+                - name: groups
+                  protocol: saml
+                  protocolMapper: saml-group-membership-mapper
+                  config:
+                    attribute.name: groups
+                    attribute.nameformat: Basic
+                    full.path: "false"
+                    single: "false"
           defaultDefaultClientScopes:
             - groups
+            - saml
           groups:
-            # Membership of `admins` itself grants admin on Vault (ucp/vault.yaml, role admin) and
-            # NetBox (ucp/netbox.yaml, `netbox_sso`), which accept it next to their own subgroup.
             # MinIO takes its policy from the `policy` group attribute, and subgroups inherit a
             # parent's attributes, so the attribute sits on `consoleAdmin`, not on `admins`:
-            # otherwise members of `vault-admins` and `netbox-admins` would be MinIO admins too.
+            # otherwise members of other child admin groups would be MinIO admins too.
             - name: admins
               subGroups:
                 - name: gitea-admins
                 - name: msr-admins
                 - name: netbox-admins
+                - name: sonar-administrators
                 - name: vault-admins
                 - name: consoleAdmin
                   attributes:
