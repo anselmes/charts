@@ -1,0 +1,214 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: coder-oidc-client
+  namespace: iam
+spec:
+  interval: 10m0s
+  releaseName: coder-oidc-client
+  timeout: 15m0s
+  dependsOn:
+    - name: keycloak
+      namespace: iam
+    - name: external-secrets-generator
+      namespace: sre
+  chart:
+    spec:
+      interval: 5m
+      chart: keycloak
+      version: 26.8.2
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    keycloak:
+      enabled: false
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: coder-oidc-client
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: "0"
+            target:
+              creationPolicy: Owner
+              template:
+                metadata:
+                  labels:
+                    operator.keycloak.org/kind: KeycloakOIDCClient
+                data:
+                  client-secret: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+    clients:
+      - type: KeycloakOIDCClient
+        name: coder
+        keycloakRef: keycloak
+        realmRef: ${KEYCLOAK_REALM_NAME}
+        client:
+          enabled: true
+          loginFlows:
+            - STANDARD
+          redirectUris:
+            - https://coder.${DOMAIN_NAME}/api/v2/users/oidc/callback
+          auth:
+            method: client-secret
+            secretRef:
+              name: coder-oidc-client
+              key: client-secret
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: coder
+  namespace: cicd
+spec:
+  interval: 10m0s
+  releaseName: coder
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+    - name: gateway
+      namespace: kube-system
+    - name: coder-oidc-client
+      namespace: iam
+    - name: external-secrets-store-iam
+      namespace: iam
+    - name: operator
+      namespace: operators
+    - name: trust
+      namespace: cert-manager
+  chart:
+    spec:
+      interval: 5m
+      chart: coder
+      version: 2.40.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    # The wrapper's dependency and the upstream chart's root key are both `coder`, so settings for the
+    # upstream chart sit one level deeper than usual (`coder.coder.*`).
+    coder:
+      coder:
+        # TLS terminates at the gateway, so the Service stays internal.
+        service:
+          type: ClusterIP
+        # Attaches to the shared HTTPS listeners; no ListenerSet of its own is created.
+        httproute:
+          enable: true
+          host: coder.${DOMAIN_NAME}
+          parentRefs:
+            - kind: ListenerSet
+              name: default-gateway-listeners
+              namespace: kube-system
+        # Private CA bundle (Keycloak OIDC discovery). Mounted at `/etc/ssl/certs/ca-issuer.crt`, which
+        # Go reads together with the system roots; `ca-issuer` holds `ca.crt` only.
+        certs:
+          secrets:
+            - name: ca-issuer
+              key: ca.crt
+        env:
+          - name: CODER_ACCESS_URL
+            value: https://coder.${DOMAIN_NAME}
+          # Postgres comes from the `data` subchart (see `data` below). The password is in the secret the
+          # Percona operator creates for the default user; `$(CODER_PG_PASSWORD)` is expanded by the kubelet
+          # because the variable is declared first. PostgreSQL 15+ denies CREATE on `public` to non-owners,
+          # so `search_path` points at the schema the operator creates, named after and owned by the user.
+          - name: CODER_PG_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: coder-postgres-pguser-coder-postgres
+                key: password
+          - name: CODER_PG_CONNECTION_URL
+            value: postgres://coder-postgres:$(CODER_PG_PASSWORD)@coder-postgres-primary.cicd.svc.cluster.local:5432/coder-postgres?sslmode=require&search_path=coder-postgres
+          # OIDC with Keycloak. The client secret is generated in `iam` (see `coder-oidc-client` above)
+          # and copied here by the `coder-oidc-credential` ExternalSecret below.
+          - name: CODER_OIDC_ISSUER_URL
+            value: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}
+          - name: CODER_OIDC_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                name: coder-oidc-credential
+                key: key
+          - name: CODER_OIDC_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: coder-oidc-credential
+                key: secret
+          - name: CODER_OIDC_SIGN_IN_TEXT
+            value: Sign in with Keycloak
+          - name: CODER_OIDC_USERNAME_FIELD
+            value: preferred_username
+          # Members of the Keycloak groups `admins` and `coder-admins` (bare names via the `groups` scope; the
+          # claim lists only groups a user is a direct member of, not parents)
+          # become Coder owners. Role sync is a Coder Premium/Enterprise feature; without a licence the
+          # settings are ignored and the first user to sign in becomes the owner.
+          - name: CODER_OIDC_USER_ROLE_FIELD
+            value: groups
+          - name: CODER_OIDC_USER_ROLE_MAPPING
+            value: '{"admins":["owner"],"coder-admins":["owner"]}'
+    secret:
+      enabled: true
+      externalSecrets:
+        # OIDC client secret generated in `iam` (see coder-oidc-client above)
+        - kind: ExternalSecret
+          name: coder-oidc-credential
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: external-secrets-store-iam
+              kind: SecretStore
+            target:
+              creationPolicy: Owner
+              template:
+                data:
+                  key: coder
+                  secret: "{{ .clientSecret }}"
+            data:
+              - secretKey: clientSecret
+                remoteRef:
+                  key: coder-oidc-client
+                  property: client-secret
+    data:
+      postgres:
+        enabled: true
+        instances:
+          - name: coderdb
+            replicas: 1
+            dataVolumeClaimSpec:
+              accessModes:
+                - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 5Gi
+        proxy:
+          pgBouncer:
+            replicas: 1
+        # The Percona operator needs the pgbackrest block even without schedules
+        backups:
+          enabled: true

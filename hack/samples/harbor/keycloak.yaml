@@ -149,6 +149,7 @@ spec:
             # otherwise members of other child admin groups would be MinIO admins too.
             - name: admins
               subGroups:
+                - name: coder-admins
                 - name: gitea-admins
                 - name: msr-admins
                 - name: netbox-admins
@@ -322,6 +323,7 @@ spec:
           namespace: ucp
       - name: oidc-client-reader-cicd
         resourceNames:
+          - coder-oidc-client
           - gitea-oidc-client
           - msr-oidc-client
         serviceAccount:
