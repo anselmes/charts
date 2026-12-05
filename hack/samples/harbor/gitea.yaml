@@ -1,4 +1,4 @@
-
+---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -65,6 +65,9 @@ spec:
             - STANDARD
           redirectUris:
             - https://gitea.${DOMAIN_NAME}/user/oauth2/keycloak/callback
+            # Sign-out returns to the root URL. The KeycloakOIDCClient CRD has no post-logout field, so
+            # Keycloak checks `post_logout_redirect_uri` against these redirect URIs.
+            - https://gitea.${DOMAIN_NAME}/
           auth:
             method: client-secret
             secretRef:
@@ -304,6 +307,12 @@ spec:
     crds: CreateReplace
   values:
     gitea:
+      # The Redis pod from the `data` chart carries `app.kubernetes.io/name=gitea` and `instance=gitea` too,
+      # so the default selector of `gitea-http` also matched it and about half the requests hit Redis on
+      # :3000. A distinct name label keeps the selector to the Gitea pod; `fullnameOverride` keeps every
+      # resource name as it is.
+      nameOverride: server
+      fullnameOverride: gitea
       replicaCount: 1
       gatewayAPI:
         enabled: true
@@ -327,11 +336,10 @@ spec:
                 name: default-gateway-listeners
                 namespace: kube-system
           tcpRoute:
-            enabled: true
-            parentRefs:
-              - kind: ListenerSet
-                name: default-gateway-listeners
-                namespace: kube-system
+            # The ListenerSet only has http, grpc, tls and udp listeners, so a TCPRoute (SSH) has nothing
+            # to attach to; the chart also renders v1alpha2, which the installed TCPRoute CRD may not serve.
+            # Add a TCP listener and set a `sectionName` here to expose SSH.
+            enabled: false
       postgresql:
         enabled: false
       postgresql-ha:
@@ -368,10 +376,16 @@ spec:
         - name: ca-bundle
           mountPath: /etc/gitea-ca
           readOnly: true
+      # The init container registers the OIDC provider (`gitea admin auth add-oauth`), which fetches the
+      # Keycloak discovery document over TLS and needs the CA too.
+      extraInitVolumeMounts:
+        - name: ca-bundle
+          mountPath: /etc/gitea-ca
+          readOnly: true
       gitea:
         admin:
           existingSecret: gitea-admin-password
-          username: gitea_admin
+          username: root
           email: gitea@${PUBLIC_DOMAIN_NAME}
           passwordMode: keepUpdated
         # Registered by the init container with `gitea admin auth add-oauth`. Client ID and secret
@@ -411,6 +425,9 @@ spec:
             HOST: gitea-postgres-primary.cicd.svc.cluster.local:5432
             NAME: gitea-postgres
             USER: gitea-postgres
+            # PostgreSQL 15+ denies CREATE on `public` to non-owners. The Percona operator creates a schema
+            # named after the user and owned by it, so Gitea has to use that one.
+            SCHEMA: gitea-postgres
             SSL_MODE: require
           cache:
             ADAPTER: redis
@@ -450,7 +467,7 @@ spec:
               immutable: true
               template:
                 data:
-                  username: gitea_admin
+                  username: root
                   password: "{{ .password }}"
             dataFrom:
               - sourceRef:
@@ -630,3 +647,59 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+# ---
+# apiVersion: helm.toolkit.fluxcd.io/v2
+# kind: HelmRelease
+# metadata:
+#   name: gitea-gateway
+#   namespace: cicd
+# spec:
+#   interval: 10m0s
+#   releaseName: gitea-gateway
+#   timeout: 15m0s
+#   dependsOn:
+#     - name: envoy
+#       namespace: kube-system
+#     - name: gitea
+#   chart:
+#     spec:
+#       interval: 5m
+#       chart: gateway
+#       version: 1.2.3
+#       sourceRef:
+#         kind: HelmRepository
+#         name: labsonline-catalog
+#         namespace: sre
+#   install:
+#     crds: CreateReplace
+#     remediation:
+#       remediateLastFailure: true
+#       retries: 3
+#   upgrade:
+#     crds: CreateReplace
+#   values:
+#     gateways:
+#       - name: gitea-gateway
+#         className: envoy
+#         allowedListeners:
+#           namespaces:
+#             from: Same
+#         listeners:
+#           - name: ssh
+#             port: 22
+#             protocol: TCP
+#             allowedRoutes:
+#               namespaces:
+#                 from: Same
+#               kinds:
+#                 - kind: TCPRoute
+#     routes:
+#       - name: gitea-ssh
+#         kind: TCPRoute
+#         rules:
+#           - backendRefs:
+#               - kind: Service
+#                 name: gitea-ssh
+#                 port: 22
+#         gateway:
+#           - name: gitea-gateway
