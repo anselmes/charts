@@ -42,6 +42,36 @@ spec:
           enableListenerSet: true
         featureGates:
           ListenerSets: true
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: trust-manager
+  namespace: cert-manager
+spec:
+  interval: 10m0s
+  releaseName: trust-manager
+  timeout: 15m0s
+  dependsOn:
+    - name: cert-manager
+  chart:
+    spec:
+      interval: 5m
+      chart: ca
+      version: 1.3.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    issuers: []
     # Distributes the root CA (see core/trust.yaml). trust-manager may only write the Secrets
     # listed here; it needs read access to Secrets cluster-wide to do so.
     trustmanager:
