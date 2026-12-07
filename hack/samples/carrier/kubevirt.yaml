@@ -1,12 +1,17 @@
 ---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubevirt
+---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
-  name: hco
+  name: kubevirt
   namespace: kubevirt
 spec:
   interval: 10m0s
-  releaseName: flux
+  releaseName: kubevirt
   timeout: 15m0s
   dependsOn:
     - name: cert-manager
@@ -14,8 +19,8 @@ spec:
   chart:
     spec:
       interval: 5m
-      chart: hco
-      version: 1.17.1-mira
+      chart: kubevirt
+      version: 1.18.4
       sourceRef:
         kind: HelmRepository
         name: labsonline-catalog
@@ -28,5 +33,88 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
-    hpp:
-      enabled: false
+    operator:
+      enabled: true
+      replicaCount: 1
+      hpp:
+        enabled: false
+    kubevirt:
+      enabled: true
+      annotations:
+        # Software emulation: this node has no /dev/kvm. Slow; remove on hosts with KVM.
+        kubevirt.kubevirt.io/jsonpatch: '[{"op":"add","path":"/spec/configuration/developerConfiguration/useEmulation","value":true}]'
+      spec:
+        featureGates:
+          - name: downwardMetrics
+        # Enable on k0s clusters.
+        # virtualization:
+        #   platform: k0s
+        deployment:
+          nodePlacements:
+            infra:
+              nodeSelector:
+                kubernetes.io/os: linux
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: testvm
+  namespace: default
+spec:
+  interval: 10m0s
+  releaseName: testvm
+  timeout: 15m0s
+  dependsOn:
+    - name: kubevirt
+      namespace: kubevirt
+  chart:
+    spec:
+      interval: 5m
+      chart: kubevirt
+      version: 1.18.4
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    vms:
+      - name: testvm
+        strategy: Always
+        labels:
+          kubevirt.io/size: small
+          kubevirt.io/domain: testvm
+        spec:
+          volumes:
+            - name: containerdisk
+              containerDisk:
+                image: quay.io/kubevirt/cirros-container-disk-demo
+            - name: cloudinitdisk
+              cloudInitNoCloud:
+                userDataBase64: SGkuXG4=
+          # Network commented out: uncomment and remove autoattachPodInterface.
+          # networks:
+          #   - name: default
+          #     pod: {}
+          domain:
+            resources:
+              requests:
+                memory: 64M
+            devices:
+              disks:
+                - name: containerdisk
+                  disk:
+                    bus: virtio
+                - name: cloudinitdisk
+                  disk:
+                    bus: virtio
+              autoattachPodInterface: false
+              # interfaces:
+              #   - name: default
+              #     masquerade: {}
