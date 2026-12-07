@@ -13,7 +13,6 @@ kubectl apply -f hack/samples/repository.yaml
 kubectl apply -f hack/samples/flux.yaml
 
 # namespaces
-kubectl create namespace operators
 kubectl create namespace cicd
 kubectl create namespace ucp
 ```
@@ -457,4 +456,6 @@ Keycloak sign-in.
 ```shell
 envsubst < hack/samples/optional/cloudflare.yaml | kubectl apply -f -
 envsubst < hack/samples/optional/netbird.yaml | kubectl apply -f -
+
+kubectl apply -f hack/samples/carrier/kubevirt.yaml
 ```
