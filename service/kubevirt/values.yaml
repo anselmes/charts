@@ -1,0 +1,165 @@
+---
+volumes: []
+  # - name: fedora
+  #   storage:
+  #     size: 5Gi
+  #   source:
+  #     url: https://download.fedoraproject.org/pub/fedora/linux/releases/40/Cloud/x86_64/images/Fedora-Cloud-Base-AmazonEC2.x86_64-40-1.14.raw.xz
+
+vms: []
+  # - name: testvm
+  #   strategy: Halted
+  #   labels:
+  #     kubevirt.io/size: small
+  #     kubevirt.io/domain: testvm
+  #   spec:
+  #     volumes:
+  #       - name: containerdisk
+  #         containerDisk:
+  #           image: quay.io/kubevirt/cirros-container-disk-demo
+  #       - name: cloudinitdisk
+  #         cloudInitNoCloud:
+  #           userDataBase64: SGkuXG4=
+  #     networks:
+  #       - name: default
+  #         pod: {}
+  #     domain:
+  #       resources:
+  #         requests:
+  #           memory: 64M
+  #       devices:
+  #         disks:
+  #           - name: containerdisk
+  #             disk:
+  #               bus: virtio
+  #           - name: cloudinitdisk
+  #             disk:
+  #               bus: virtio
+  #         interfaces:
+  #           - name: default
+  #             masquerade: {}
+  # - name: vm1
+  #   strategy: Always
+  #   labels:
+  #     kubevirt.io/os: linux
+  #     kubevirt.io/domain: vm1
+  #   spec:
+  #     domain:
+  #       machine:
+  #         type: q35
+  #       cpu:
+  #         cores: 2
+  #       resources:
+  #         requests:
+  #           memory: 1024M
+  #       devices:
+  #         disks:
+  #           - name: disk0
+  #             disk:
+  #               bus: virtio
+  #           - name: cloudinitdisk
+  #             cdrom:
+  #               bus: sata
+  #               readonly: true
+  #     volumes:
+  #       - name: disk0
+  #         persistentVolumeClaim:
+  #           claimName: fedora
+  #       - name: cloudinitdisk
+  #         cloudInitNoCloud:
+  #           userData: |
+  #             #cloud-config
+  #             hostname: vm1
+  #             ssh_pwauth: True
+  #             disable_root: false
+  #             ssh_authorized_keys:
+  #             - ssh-rsa YOUR_SSH_PUB_KEY_HERE
+
+# MARK: - KubeVirt
+
+kubevirt:
+  enabled: false
+  name: kubevirt-hyperconverged
+
+  # Annotations on the HyperConverged resource.
+  annotations: {}
+    # Software emulation, for nodes without /dev/kvm (slow, testing only):
+    # kubevirt.kubevirt.io/jsonpatch: '[{"op":"add","path":"/spec/configuration/developerConfiguration/useEmulation","value":true}]'
+
+  spec: {}
+    # featureGates:
+    #   - name: downwardMetrics
+    # virtualization:
+    #   platform: k0s
+    # deployment:
+    #   nodePlacements:
+    #     infra:
+    #       nodeSelector:
+    #         kubernetes.io/os: linux
+
+# MARK: - KubeVirt Operator
+
+operator:
+  enabled: false
+  replicaCount: 1
+
+  admission:
+    enabled: true
+
+  hpp:
+    enabled: false
+
+  descheduler:
+    enabled: true
+    config:
+      deploy: true
+    operator:
+      replicas: 1
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        runAsNonRoot: true
+      securityContextControllers:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+          - ALL
+    metricServer:
+      enabled: false
+
+  gpuDevicePlugin:
+    # When true, the operator deploys the NVIDIA KubeVirt GPU device plugin and its companion
+    # fabric-daemon, fabric-collector and (optionally) partition-deallocator resources. This flag is
+    # plumbed to the operator Deployment as the GPU_DEVICE_PLUGIN_ENABLED env var. The values below only
+    # configure the operands (also plumbed as env vars) and the Carbide config Secret.
+    enabled: false
+    config:
+      # When true, deploy the VMI partition deallocator Deployment and RBAC. The device plugin records
+      # allocations to ConfigMap kubevirt-gpu-partition-allocations only while this Deployment exists
+      # in the release namespace (checked by name kubevirt-gpu-partition-deallocator by default).
+      externalDeallocatorProvider: true
+      # Used when externalDeallocatorProvider is true.
+      partitionDeallocator:
+        # Optional; sets PARTITION_DEALLOC_RECONCILE_INTERVAL (e.g. "3m"). Empty = binary default 2m.
+        reconcileInterval: ""
+      fabricDaemon:
+        fabricManagerAddress: 127.0.0.1
+      devicePlugin:
+        # When true, create nvlink partition for each allocation. Default false skips creation (only verifies same partition).
+        nvlinkPartitionCreate: false
+        # After at least one GPU/vGPU plugin registers with kubelet, the DaemonSet sets node label
+        # fabric-operator/gpu.registered=true (ClusterRole fabric-collector: nodes get,patch). fabric-daemon uses SA serviceAccountName
+        # and ClusterRoleBinding kubevirt-gpu-fabric-daemon (pods list/get cluster-wide for Carbide ensureNvLinkPartition).
+      # Optional Carbide integration. Values are stored in secret fabric-daemon-carbide-config
+      # and loaded as env vars (CARBIDE_ORG, etc.). When url and tokenSecretName are set,
+      # fabric-daemon ensures node labels carbide.nvidia.com/instanceId and carbide.nvidia.com/instanceName.
+      carbide:
+        org: ""
+        siteId: ""
+        url: ""
+        tokenSecretName: ""
+        tokenSecretNamespace: ""  # defaults to release namespace when empty
+      fabricCollector:
+        port: 16666
+        stateCacheEnabled: true
+        updateInterval: 30s

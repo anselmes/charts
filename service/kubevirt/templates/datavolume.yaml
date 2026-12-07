@@ -1,0 +1,7 @@
+{{- range .Values.volumes }}
+{{- $metadata := dict "name" .name "namespace" $.Release.Namespace "labels" (include "kubevirt.labels" $ | fromYaml) }}
+{{- $spec := dict "storage" (dict "resources" (dict "requests" (dict "storage" .storage.size))) "source" (dict "http" (dict "url" .source.url)) }}
+{{- $manifest := dict "apiVersion" "cdi.kubevirt.io/v1beta1" "kind" "DataVolume" "metadata" $metadata "spec" $spec }}
+---
+{{ include "kubevirt.applyJob" (dict "root" $ "job" (printf "create-dv-%s" .name) "crd" "datavolumes.cdi.kubevirt.io" "weight" "10" "manifest" $manifest) }}
+{{- end }}

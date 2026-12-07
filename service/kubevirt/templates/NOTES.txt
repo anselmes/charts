@@ -1,0 +1,73 @@
+{{- $ns := .Release.Namespace }}
+{{- $hco := .Values.kubevirt.name | default .Release.Name }}
+{{- $jobs := or .Values.kubevirt.enabled .Values.volumes .Values.vms -}}
+# KubeVirt
+
+Release {{ .Release.Name }} in namespace {{ $ns }}.
+
+## Installation Summary
+
+- Operator (HCO): {{ if .Values.operator.enabled }}installed by this release{{ else }}not installed by this release{{ end }}
+- HyperConverged: {{ if .Values.kubevirt.enabled }}{{ $hco }}{{ else }}disabled{{ end }}
+- DataVolumes: {{ len (.Values.volumes | default list) }}
+- VirtualMachines: {{ len (.Values.vms | default list) }}
+{{- if .Values.kubevirt.enabled }}
+
+HyperConverged is only accepted in the operator's namespace, so this release must be in the
+same namespace as the operator.
+{{- end }}
+{{- if $jobs }}
+
+HyperConverged, DataVolumes and VirtualMachines are applied by hook Jobs. A finished Job means
+the resource was accepted, not that KubeVirt is ready, a disk is imported or a VM has booted.
+{{- end }}
+{{- if or .Values.operator.enabled $jobs }}
+
+## Verify
+{{- end }}
+{{- if .Values.operator.enabled }}
+
+    kubectl get pods -n {{ $ns }}
+{{- end }}
+{{- if .Values.kubevirt.enabled }}
+
+    kubectl wait hyperconverged/{{ $hco }} -n {{ $ns }} --for=condition=Available --timeout=15m
+{{- end }}
+{{- if .Values.volumes }}
+
+    kubectl get datavolumes -n {{ $ns }}
+{{- end }}
+{{- if .Values.vms }}
+
+    kubectl get virtualmachines,virtualmachineinstances -n {{ $ns }}
+{{- end }}
+{{- if $jobs }}
+
+## Troubleshooting
+
+Successful Jobs are deleted. A Job that is still listed is running or has failed:
+
+    kubectl get jobs -n {{ $ns }} -l app.kubernetes.io/instance={{ .Release.Name }}
+    kubectl logs -n {{ $ns }} job/<job-name> --follow
+
+## Uninstall
+
+`helm uninstall` leaves the resources created by Jobs behind. Delete them first, while the
+operator is still running to clean them up:
+{{- range .Values.vms }}
+
+    kubectl delete virtualmachine {{ .name }} -n {{ $ns }}
+{{- end }}
+{{- range .Values.volumes }}
+
+    kubectl delete datavolume {{ .name }} -n {{ $ns }}
+{{- end }}
+{{- if .Values.kubevirt.enabled }}
+
+    kubectl delete hyperconverged {{ $hco }} -n {{ $ns }}
+{{- end }}
+
+Then:
+
+    helm uninstall {{ .Release.Name }} -n {{ $ns }}
+{{- end }}

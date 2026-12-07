@@ -1,0 +1,8 @@
+{{- range .Values.vms }}
+{{- $labels := include "kubevirt.labels" $ | fromYaml }}
+{{- $metadata := dict "name" .name "namespace" $.Release.Namespace "labels" $labels }}
+{{- $template := dict "metadata" (dict "labels" (merge (dict) (.labels | default dict) $labels)) "spec" (.spec | default dict) }}
+{{- $manifest := dict "apiVersion" "kubevirt.io/v1" "kind" "VirtualMachine" "metadata" $metadata "spec" (dict "runStrategy" .strategy "template" $template) }}
+---
+{{ include "kubevirt.applyJob" (dict "root" $ "job" (printf "create-vm-%s" .name) "crd" "virtualmachines.kubevirt.io" "weight" "15" "manifest" $manifest) }}
+{{- end }}

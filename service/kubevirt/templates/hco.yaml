@@ -1,0 +1,10 @@
+{{- if .Values.kubevirt.enabled }}
+{{- $name := .Values.kubevirt.name | default .Release.Name }}
+{{- $metadata := dict "name" $name "namespace" .Release.Namespace "labels" (include "kubevirt.labels" . | fromYaml) }}
+{{- with .Values.kubevirt.annotations }}
+{{- $_ := set $metadata "annotations" . }}
+{{- end }}
+{{- $manifest := dict "apiVersion" "hco.kubevirt.io/v1" "kind" "HyperConverged" "metadata" $metadata "spec" (.Values.kubevirt.spec | default dict) }}
+---
+{{ include "kubevirt.applyJob" (dict "root" . "job" (printf "create-hco-%s" $name) "crd" "hyperconvergeds.hco.kubevirt.io" "weight" "5" "manifest" $manifest) }}
+{{- end }}

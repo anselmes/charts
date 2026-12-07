@@ -1,0 +1,12 @@
+---
+apiVersion: v2
+name: kubevirt
+type: application
+description: A Helm chart that deploys KubeVirt and it's dependencies.
+version: 1.18.4
+dependencies:
+  - alias: operator
+    name: hco
+    repository: oci://registry.mirantis.com/kubevirt
+    version: 1.18.4-mira
+    condition: operator.enabled
