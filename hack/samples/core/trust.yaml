@@ -52,4 +52,5 @@ spec:
                   - cicd
                   - minio
                   - sre
+                  - temporal
                   - ucp
