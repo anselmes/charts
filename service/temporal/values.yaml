@@ -1,0 +1,1079 @@
+---
+worker:
+  deployments: []
+    # - name: order-processor
+    #   # namespace: production
+    #   spec:
+    #     deployment:
+    #       replicas: 3
+    #       template:
+    #         spec:
+    #           containers:
+    #             - name: worker
+    #               image: my-worker:v2.0.0
+    #     workerOptions:
+    #       temporalNamespace: production
+    #       connectionRef:
+    #         name: production-temporal
+    #     rollout:
+    #       strategy: Progressive
+    #       gate:
+    #         workflowType: HelloWorld
+    #       steps:
+    #         - rampPercentage: 1
+    #           pauseDuration: 30s
+    #         - rampPercentage: 10
+    #           pauseDuration: 1m
+    #     sunset:
+    #       scaledownDelay: 1h
+    #       deleteDelay: 24h
+
+  resources: []
+    # - name: helloworld-vpa
+    #   namespace: production
+    #   spec:
+    #     # Must match the name of the WorkerDeployment.
+    #     workerDeploymentRef:
+    #       name: helloworld
+    #     # The resource template. The controller creates one copy per active Build ID.
+    #     # Each copy is a separate VPA with its own history, so a new version starts
+    #     # without a recommendation.
+    #     template:
+    #       apiVersion: autoscaling.k8s.io/v1
+    #       kind: VerticalPodAutoscaler
+    #       spec:
+    #         # Setting targetRef to {} tells the controller to auto-inject the versioned
+    #         # Deployment reference for each Build ID. Do not set this to a real value:
+    #         # every copy would point at the same Deployment, so the webhook rejects it.
+    #         targetRef: {}
+    #         updatePolicy:
+    #           # Resize running pods in place, and evict only when that is not possible.
+    #           # Use "Initial" instead if running workers must never be touched.
+    #           updateMode: InPlaceOrRecreate
+    #           # The VPA updater skips Deployments with fewer than 2 replicas by default.
+    #           # 1 lets it resize a version that runs one pod, such as a draining version
+    #           # kept up for pinned workflows. If a resize falls back to an eviction,
+    #           # that pod is down until it is replaced.
+    #           minReplicas: 1
+    #         resourcePolicy:
+    #           containerPolicies:
+    #             - containerName: "*"
+    #               # Bounds for the recommendation. A new version's first recommendations
+    #               # are based on little data. Adjust these to your workers.
+    #               minAllowed:
+    #                 cpu: 100m
+    #                 memory: 128Mi
+    #               maxAllowed:
+    #                 cpu: "2"
+    #                 memory: 2Gi
+    #               # If an HPA or KEDA trigger scales this worker on CPU, set ["memory"] so
+    #               # VPA does not act on the same resource.
+    #               controlledResources: ["cpu", "memory"]
+
+  connection:
+    enabled: false
+    name: production-temporal
+    spec:
+      hostPort: production.abc123.tmprl.cloud:7233
+      # tls:
+      #   # Optional: override the TLS server name used for certificate verification
+      #   serverName: production.abc123.tmprl.cloud
+      #   # Optional: trust an additional CA (e.g. a private/internal one) alongside the system
+      #   # trust store. Only needed when the server certificate isn't publicly signed — most
+      #   # Temporal Cloud connections don't need this.
+      #   caCertSecretRef:
+      #     name: temporal-ca-cert  # Name of a Secret containing a `ca.crt` key
+      # mutualTLSSecretRef:
+      #   name: temporal-cloud-mtls  # Optional: for mTLS
+      # apiKeySecretRef:
+      #   name: temporal-api-key  # Name of the Secret
+      #   key: api-key
+
+# MARK: - Temporal Worker Operator
+
+crd:
+  enabled: false
+
+operator:
+  enabled: false
+
+  image:
+    repository: temporalio/temporal-worker-controller
+    tag: "" # Defaults to Chart.appVersion if not specified
+    pullPolicy: IfNotPresent # @schema enum:[Always, IfNotPresent, Never]
+    pullSecrets: [] # @schema items.type:object; items.required:[name]; items.properties.name.type:string; items.properties.name.description:Name of the secret containing registry credentials
+
+  # Configure the resources accordingly based on the project requirements.
+  # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+  resources: {}
+    # limits:
+    #   cpu: 500m # @schema pattern:^[0-9]+(\.[0-9]+)?([m]?)$
+    #   memory: 128Mi # @schema pattern:^[0-9]+([kKmMgGtTpP]i?)?$
+    # requests:
+    #   cpu: 10m # @schema pattern:^[0-9]+(\.[0-9]+)?([m]?)$
+    #   memory: 64Mi # @schema pattern:^[0-9]+([kKmMgGtTpP]i?)?$
+
+  terminationGracePeriodSeconds: 10 # @schema minimum:1
+
+  # For common cases that do not require escalating privileges it is recommended to ensure that
+  # all your Pods/Containers are restrictive.
+  # More info: https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted
+  # Please enable the following if your project does NOT have to work on old Kubernetes versions < 1.19
+  # or on vendors versions which do NOT support this field by default (i.e. Openshift < 4.11 ).
+  securityContext:
+    seccompProfile:
+      enabled: false
+
+  # podSecurityContext overrides the default pod-level securityContext entirely when set.
+  # If empty (default), the chart uses the legacy behavior above (runAsNonRoot: true +
+  # optional seccompProfile toggle).
+  # Example for restricted Pod Security Standards / Kyverno compliance:
+  #   podSecurityContext:
+  #     runAsNonRoot: true
+  #     runAsUser: 65532
+  #     runAsGroup: 65532
+  #     fsGroup: 65532
+  #     seccompProfile:
+  #       type: RuntimeDefault
+  podSecurityContext: {}
+
+  # containerSecurityContext overrides the default container-level securityContext for both
+  # the manager and kube-rbac-proxy containers when set. If empty (default), the chart uses
+  # the legacy behavior (allowPrivilegeEscalation: false + capabilities.drop: ALL).
+  # Example for restricted Pod Security Standards / Kyverno compliance:
+  #   containerSecurityContext:
+  #     allowPrivilegeEscalation: false
+  #     readOnlyRootFilesystem: true
+  #     runAsGroup: 65532
+  #     seccompProfile:
+  #       type: RuntimeDefault
+  #     capabilities:
+  #       drop:
+  #         - "ALL"
+  containerSecurityContext: {}
+
+  # Default podAntiAffinity uses preferredDuringSchedulingIgnoredDuringExecution to spread manager
+  # pods across nodes. For strict HA, switch to requiredDuringSchedulingIgnoredDuringExecution.
+  # When set, affinity replaces the default podAntiAffinity.
+  affinity: {}
+
+  # Render the default podAntiAffinity when affinity is empty. Set to false to render no
+  # affinity at all, e.g. when relying on topologySpreadConstraints only.
+  defaultPodAntiAffinity: true
+
+  # Topology spread constraints for the manager pods, e.g. to spread replicas across
+  # nodes and zones. Rendered alongside affinity (or the default podAntiAffinity).
+  topologySpreadConstraints: []
+
+  # More than one replica is required for high availability.
+  replicas: 2
+
+  # deprecated. disable authenticated metrics endpoint access with the
+  # metrics.disableAuth value.
+  authProxy:
+    enabled: true
+
+  metrics:
+    enabled: true
+    port: 8080 # @schema minimum:1; maximum:65535
+    # Set to true if you want your controller-manager to expose the /metrics
+    # endpoint w/o any authn/z.
+    #
+    # If false (the default), a kube-rbac-proxy sidecar
+    # (https://github.com/brancz/kube-rbac-proxy) is injected into the manager
+    # pod. It listens on HTTPS port 8443 and proxies to the manager's metrics
+    # endpoint on localhost, authorizing each request via Kubernetes
+    # SubjectAccessReviews. The manager binds metrics to 127.0.0.1 so it is only
+    # reachable through the proxy.
+    #
+    # Set to true when network-level controls already restrict access
+    # (NetworkPolicy, service mesh, same-namespace Prometheus), your scraper
+    # cannot present a bearer token, or simplicity is preferred (e.g.
+    # dev/staging).
+    disableAuth: false
+
+  # Upstream creates a Namespace named after the release, not the release namespace.
+  namespace:
+    create: false
+
+  webhook:
+    # enabled controls the optional WorkerDeployment validating webhook.
+    # The WorkerResourceTemplate validating webhook is always enabled and does
+    # not require this flag.
+    enabled: false
+    port: 9443 # @schema minimum:1; maximum:65535
+    certDir: /tmp/k8s-webhook-server/serving-certs
+    certSecretName: webhook-server-cert
+
+  # Configuration for WorkerResourceTemplate objects.
+  workerResourceTemplate:
+    # hpaMatchLabelsStripTemporalPrefix removes the "temporal_" prefix from
+    # controller-managed HPA external metric matchLabels. Enable this for
+    # self-hosted Temporal Server metrics that use worker_deployment_name,
+    # worker_build_id, and namespace.
+    hpaMatchLabelsStripTemporalPrefix: false
+
+    # allowedResources defines which resource kinds may be embedded in WRT objects.
+    # The webhook rejects any kind not listed here, and the controller is granted RBAC
+    # to manage exactly these resource types. An empty list rejects all kinds — at
+    # least one entry must be configured.
+    #
+    # Each entry has three fields:
+    #   kinds:      kind names the webhook will accept (case-insensitive)
+    #   apiGroups:  API groups for the controller's RBAC policy
+    #   resources:  resource names for the controller's RBAC policy
+    #
+    allowedResources:
+      # HPA (autoscaling/v1 and autoscaling/v2 share the same API group)
+      - kinds: ["HorizontalPodAutoscaler"]
+        apiGroups: ["autoscaling"]
+        resources: ["horizontalpodautoscalers"]
+      - kinds: ["VerticalPodAutoscaler"]
+        apiGroups: ["autoscaling.k8s.io"]
+        resources: ["verticalpodautoscalers"]
+
+  certmanager:
+    # enabled controls creation of the cert-manager Issuer and Certificate used for
+    # webhook TLS. cert-manager must be installed in the cluster independently.
+    # Set to false only if you are providing your own TLS certificate (see caBundle below).
+    enabled: true
+
+    # caBundle is only used when enabled: false (i.e. you are managing webhook TLS yourself).
+    # Set this to the base64-encoded PEM CA certificate that signed the TLS certificate in
+    # the webhook cert Secret (see webhook.certSecretName). The Kubernetes API server uses this
+    # to verify the webhook server's TLS certificate.
+    # Leave empty when enabled: true — cert-manager injects the CA bundle automatically.
+    # Leave empty (and use caInjectorJob below instead) if that CA rotates and you don't want
+    # to keep this value in sync by hand.
+    caBundle: ""
+
+    # caInjectorJob runs a Helm post-install/post-upgrade hook Job that patches the
+    # caBundle onto both ValidatingWebhookConfigurations from a Secret, instead of
+    # the static caBundle value above. Use this when your TLS cert is issued by an
+    # external PKI whose CA can rotate — every install/upgrade re-reads the CA, so
+    # there's nothing to keep in sync by hand. Only relevant when enabled: false;
+    # ignored otherwise.
+    caInjectorJob:
+      enabled: false
+      image: bitnami/kubectl:1.31
+      # Secret holding the CA that signed the webhook server's TLS certificate.
+      # Must exist in the release namespace before install/upgrade.
+      secret:
+        name: ca-injector
+        key: ca.crt
+
+  nodeSelector: {}
+
+  tolerations: []
+
+  # extraEnv adds Kubernetes EnvVar entries to the manager container. Each entry
+  # needs a name and either a literal value or a valueFrom source
+  # (secretKeyRef / configMapKeyRef). The Go runtime, gRPC (Temporal SDK), and
+  # net/http (controller-runtime / client-go) honor standard proxy variables.
+  #
+  # Use extraVolumes/extraVolumeMounts together with SSL_CERT_FILE to trust a
+  # private CA. The controller verifies the Temporal server certificate against
+  # the system trust store; Go reads SSL_CERT_FILE.
+  #
+  # extraEnv:
+  #   - name: HTTP_PROXY
+  #     value: "http://proxy.corp.example.com:8080"
+  #   - name: HTTPS_PROXY
+  #     value: "http://proxy.corp.example.com:8080"
+  #   - name: NO_PROXY
+  #     value: "localhost,127.0.0.1,.svc,.cluster.local,10.0.0.0/8"
+  #   - name: SSL_CERT_FILE
+  #     value: /etc/ssl/custom-ca/ca.crt
+  #   - name: API_TOKEN
+  #     valueFrom:
+  #       secretKeyRef:
+  #         name: controller-secrets
+  #         key: api-token
+  # @schema items.type:object; items.required:[name]; items.properties.name.type:string; items.properties.name.minLength:1; items.properties.name.description:Environment variable name; items.properties.value.type:string; items.properties.value.description:Literal environment variable value; items.properties.valueFrom.type:object; items.properties.valueFrom.description:Kubernetes EnvVarSource, such as secretKeyRef or configMapKeyRef
+  extraEnv: []
+
+  # extraVolumes adds volumes to the manager pod, alongside the webhook certificate
+  # volume the chart already creates.
+  #
+  # extraVolumes:
+  #   - name: custom-ca
+  #     secret:
+  #       secretName: custom-ca
+  extraVolumes: [] # @schema items.type:object
+
+  # extraVolumeMounts adds volume mounts to the manager container. Volumes must be
+  # supplied via extraVolumes above.
+  #
+  # extraVolumeMounts:
+  #   - name: custom-ca
+  #     mountPath: /etc/ssl/custom-ca
+  #     readOnly: true
+  extraVolumeMounts: [] # @schema items.type:object
+
+  # Configure the kube-rbac-proxy sidecar that protects the controller metrics
+  # endpoint. The sidecar is enabled unless metrics.disableAuth is true.
+  kubeRBACProxy:
+    image:
+      registry: registry.k8s.io
+      repository: kubebuilder/kube-rbac-proxy
+      # tag: v0.14.1
+      sha: ""
+      pullPolicy: IfNotPresent # @schema enum:[Always, IfNotPresent, Never]
+    # Additional arguments for kube-rbac-proxy.
+    extraArgs: [] # @schema items.type:string
+    # Overrides the global containerSecurityContext for this sidecar only.
+    # When empty, the global containerSecurityContext remains the fallback.
+    containerSecurityContext: {}
+    resources:
+      limits:
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 5m
+        memory: 64Mi
+    # Additional volume mounts for kube-rbac-proxy. Volumes must be supplied by
+    # the chart or another supported configuration option.
+    volumeMounts: [] # @schema items.type:object
+
+# MARK: - Temporal Server
+
+temporal:
+  enabled: false
+
+  # Array of extra K8s manifests to deploy
+  extraObjects: []
+  server:
+    enabled: true
+    image:
+      repository: temporalio/server
+      # tag: 1.32.2
+      pullPolicy: IfNotPresent
+    metrics:
+      # Annotate pods and services directly with the following Prometheus annotations.
+      # prometheus.io/job
+      # prometheus.io/port
+      # prometheus.io/scheme
+      # prometheus.io/scrape
+      annotations:
+        enabled: true
+    deploymentLabels: {}
+    deploymentAnnotations: {}
+    deploymentStrategy: {}
+    podAnnotations: {}
+    podLabels: {}
+    secretLabels: {}
+    secretAnnotations: {}
+    resources: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    additionalVolumes: []
+    additionalVolumeMounts: []
+    additionalEnv: []
+    additionalEnvSecretName: ""
+    additionalEnvConfigMapName: ""
+    # Wire TLS for the Temporal server without hand-writing volumes, mounts and
+    # config.tls. Point each section at an existing kubernetes.io/tls secret
+    # (tls.crt + tls.key, plus ca.crt for verification). The secret can come from
+    # cert-manager, external-secrets, or be created by hand; the chart does not
+    # create it. Enabling a section mounts the secret and generates the matching
+    # `server.config.tls` block. Anything you set under `server.config.tls` is
+    # deep-merged on top, so individual fields remain overridable.
+    tls:
+      internode:
+        enabled: false
+        # Existing secret with tls.crt, tls.key and ca.crt for internode traffic.
+        secretName: ""
+        # Where the secret is mounted in the server containers.
+        mountPath: /etc/temporal/tls/internode
+        # Require and verify client certificates on internode connections.
+        requireClientAuth: true
+        # DNS name clients expect in the server certificate (a SAN on the cert).
+        # Host verification is always on for internode, so this is required when
+        # internode.enabled is true.
+        serverName: ""
+      frontend:
+        enabled: false
+        secretName: ""
+        mountPath: /etc/temporal/tls/frontend
+        # Require and verify client certificates on frontend connections (mutual
+        # TLS). The chart's own CLI pods (admintools, namespace job, health check)
+        # and the Web UI present a client certificate automatically; the internal
+        # server components present the internode certificate, so enable
+        # server.tls.internode and issue every certificate from a CA the frontend
+        # trusts when turning this on.
+        requireClientAuth: false
+        # DNS name clients expect in the frontend certificate (a SAN on the cert).
+        # Required when frontend.enabled is true.
+        serverName: ""
+    # for sidecar containers, add containers here with restartPolicy: Always
+    additionalInitContainers: []
+    # publicClientHostPort: "temporal-frontend.example.svc:7233"
+    securityContext:
+      fsGroup: 1000
+      runAsUser: 1000
+    config:
+      logLevel: "debug,info"
+      # Define your TLS configuration here. See https://docs.temporal.io/references/configuration#tls
+      # for configuration options. For most setups prefer the `server.tls` stanza
+      # above, which mounts the certificates and generates this block for you; use
+      # this only for advanced fields or to override what `server.tls` generates.
+      # If you configure TLS here directly you must also use
+      # `server.additionalVolumeMounts` and `server.additionalVolumes` to mount the
+      # certificates to the paths you reference below.
+      # tls:
+      #   internode:
+      #     server:
+      #       certFile: /path/to/internode/cert/file
+      #       keyFile: /path/to/internode/key/file
+      #       requireClientAuth: true
+      #       clientCaFiles:
+      #         - /path/to/internode/serverCa
+      #     client:
+      #       serverName: dnsSanInInternodeCertificate
+      #       rootCaFiles:
+      #         - /path/to/internode/serverCa
+      #   frontend:
+      #     server:
+      #       certFile: /path/to/frontend/cert/file
+      #       keyFile: /path/to/frontend/key/file
+      #       requireClientAuth: true
+      #       clientCaFiles:
+      #         - /path/to/internode/serverCa
+      #         - /path/to/sdkClientPool1/ca
+      #         - /path/to/sdkClientPool2/ca
+      #     client:
+      #       serverName: dnsSanInFrontendCertificate
+      #       rootCaFiles:
+      #         - /path/to/frontend/serverCa
+      # Define your Authorizer and ClaimMapper configuration here. See https://docs.temporal.io/self-hosted-guide/security#authorization
+      # authorization:
+      #   jwtKeyProvider:
+      #     keySourceURIs:
+      #       - http://localhost:/jwks.json
+      #     refreshInterval: 1m
+      #   permissionsClaimName: permissions
+      #   authorizer: default
+      #   claimMapper: default
+      persistence:
+        defaultStore: default
+        visibilityStore: visibility
+        # Important: numHistoryShards cannot be changed after the initial deployment.
+        numHistoryShards: 512
+        # Persistence configuration follows the raw Temporal server config format.
+        # Driver is determined by which top-level key is present (cassandra vs sql).
+        # For SQL stores, you can use either connectAddr: "host:port" or separate host/port fields.
+        # Helm-specific fields (existingSecret, secretKey, createDatabase, manageSchema, defaultDb) are stripped before rendering to server config.
+        datastores:
+          default:
+          # Example SQL configuration:
+          # sql:
+          #   createDatabase: false
+          #   manageSchema: false
+          #   defaultDb: postgres  # admin DB for create-database (--defaultdb); e.g. Aiven/Citus: defaultdb
+          #   pluginName: mysql8  # or postgres12, postgres12_pgx
+          #   driverName: mysql8
+          #   databaseName: temporal
+          #   connectAddr: "mysql.example.com:3306"  # preferred format
+          #   connectProtocol: "tcp"
+          #   # OR use separate host/port:
+          #   # host: mysql.example.com
+          #   # port: 3306
+          #   user: temporal_user
+          #   password: ""  # optional, use existingSecret instead
+          #   existingSecret: temporal-db-secret  # Helm-specific, stripped before rendering
+          #   secretKey: password  # Helm-specific, default: password
+          #   # Server v1.31+ alternative to password/existingSecret (SQL datastores
+          #   # only). When set, no password Secret is created and no SQL_PASSWORD
+          #   # env is wired; the server invokes the command per new connection.
+          #   passwordCommand:
+          #     command: my-token-helper
+          #     args: []
+          #     timeout: 30s
+          #   maxConns: 20
+          #   maxIdleConns: 20
+          #   maxConnLifetime: "1h"
+          #   connectAttributes:
+          #     tx_isolation: "READ-COMMITTED"
+          #   tls:
+          #     enabled: true
+          #     caFile: /path/to/ca.pem
+          visibility:
+          # Example SQL configuration (same structure as default.sql):
+          # sql:
+          #   createDatabase: false
+          #   manageSchema: false
+          #   defaultDb: postgres
+          #   pluginName: mysql8
+          #   driverName: mysql8
+          #   databaseName: temporal_visibility
+          #   connectAddr: "mysql.example.com:3306"
+          #   connectProtocol: "tcp"
+          #   user: temporal_user
+          #   existingSecret: temporal-db-secret
+          #   secretKey: password
+      metrics:
+        # Additional tags to be added to Prometheus metrics
+        tags: {}
+        # ... All other fields from https://github.com/temporalio/temporal/blob/main/common/metrics/config.go
+        # excludeTags: {}
+        # prefix: ""
+        # etc.
+        prometheus:
+          timerType: histogram
+          listenAddress: "0.0.0.0:9090"
+      namespaces:
+        # Enable this to create namespaces
+        create: true
+        # The namespace-setup job is a one-off admin tools invocation. Like the
+        # admin tools (see admintools.useExternalFrontend) it connects to the
+        # internal-frontend when that is enabled, which grants admin without an
+        # external Authorizer. Set this to true to route it through the external
+        # frontend instead (e.g. when the frontend has an Authorizer and you can
+        # authenticate the job rather than relying on the internal-frontend bypass).
+        useExternalFrontend: false
+        # Use Helm hooks to ensure namespace creation runs as a post-install/post-upgrade step,
+        # after the frontend is created, and is cleaned up automatically on the next release.
+        # Set to false if using Flux, Rancher or Terraform.
+        useHelmHooks: true
+        namespace:
+          - name: default
+            retention: 3d
+    frontend:
+      enabled: true
+      image: {}
+      service:
+        # Evaluated as template
+        annotations: {}
+        type: ClusterIP
+        port: 7233
+        appProtocol: tcp
+        membershipPort: 6933
+        membershipAppProtocol: tcp
+        httpPort: 7243
+        httpAppProtocol: http
+      # Defaults to a tcpSocket probe; uncomment below for a gRPC probe.
+      # gRPC probes don't yet support TLS (kubernetes/enhancements#4939), so opt in only when TLS is off.
+      readinessProbe: {}
+      livenessProbe: {}
+      # readinessProbe:
+      #   grpc:
+      #     port: 7233
+      #     service: temporal.api.workflowservice.v1.WorkflowService
+      metrics:
+        annotations:
+          enabled: true
+        prometheus: {}
+        # timerType: histogram
+      deploymentLabels: {}
+      deploymentAnnotations: {}
+      deploymentStrategy: {}
+      podAnnotations: {}
+      podLabels: {}
+      serviceLabels: {}
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
+      additionalEnv: []
+      containerSecurityContext: {}
+      topologySpreadConstraints: []
+      podDisruptionBudget: {}
+      serviceAccount: {}
+      # serviceAccount:
+      #   create: false
+      #   name: "frontend-service-account"
+      #   extraAnnotations: {}
+    history:
+      enabled: true
+      image: {}
+      service:
+        # type: ClusterIP
+        port: 7234
+        appProtocol: tcp
+        membershipPort: 6934
+        membershipAppProtocol: tcp
+      readinessProbe: {}
+      livenessProbe: {}
+      metrics:
+        annotations:
+          enabled: true
+        prometheus: {}
+        # timerType: histogram
+      deploymentLabels: {}
+      deploymentAnnotations: {}
+      deploymentStrategy: {}
+      podAnnotations: {}
+      podLabels: {}
+      serviceLabels: {}
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
+      additionalEnv: []
+      containerSecurityContext: {}
+      topologySpreadConstraints: []
+      podDisruptionBudget: {}
+      serviceAccount: {}
+    matching:
+      enabled: true
+      image: {}
+      service:
+        # type: ClusterIP
+        port: 7235
+        appProtocol: tcp
+        membershipPort: 6935
+        membershipAppProtocol: tcp
+      readinessProbe: {}
+      livenessProbe: {}
+      metrics:
+        annotations:
+          enabled: true
+        prometheus: {}
+        # timerType: histogram
+      deploymentLabels: {}
+      deploymentAnnotations: {}
+      deploymentStrategy: {}
+      podAnnotations: {}
+      podLabels: {}
+      serviceLabels: {}
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
+      additionalEnv: []
+      containerSecurityContext: {}
+      topologySpreadConstraints: []
+      podDisruptionBudget: {}
+      serviceAccount: {}
+    worker:
+      enabled: true
+      image: {}
+      service:
+        # type: ClusterIP
+        port: 7239
+        appProtocol: tcp
+        membershipPort: 6939
+        membershipAppProtocol: tcp
+      readinessProbe: {}
+      livenessProbe: {}
+      metrics:
+        annotations:
+          enabled: true
+        prometheus: {}
+        # timerType: histogram
+      deploymentLabels: {}
+      deploymentAnnotations: {}
+      deploymentStrategy: {}
+      podAnnotations: {}
+      podLabels: {}
+      serviceLabels: {}
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
+      additionalEnv: []
+      containerSecurityContext: {}
+      topologySpreadConstraints: []
+      podDisruptionBudget: {}
+      serviceAccount: {}
+  admintools:
+    enabled: true
+    # By default the admin tools connect to the internal-frontend when it is
+    # enabled, which grants admin access without an external Authorizer. Set this
+    # to true to connect through the external frontend instead (e.g. when the
+    # frontend has an Authorizer and you supply credentials via additionalEnv). If
+    # server TLS is enabled the chart mounts the matching certificate (internode
+    # for the internal-frontend, frontend for the external frontend) and sets the
+    # TEMPORAL_TLS_* env; this is skipped when a custom temporalAddress is set.
+    useExternalFrontend: false
+    image:
+      repository: temporalio/admin-tools
+      # tag: 1.32.2
+      pullPolicy: IfNotPresent
+    service:
+      type: ClusterIP
+      port: 22
+      annotations: {}
+    deploymentLabels: {}
+    deploymentAnnotations: {}
+    deploymentStrategy: {}
+    podLabels: {}
+    podAnnotations: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    additionalVolumes: []
+    additionalVolumeMounts: []
+    additionalEnv: []
+    additionalEnvSecretName: ""
+    additionalEnvConfigMapName: ""
+    # temporalAddress: "localhost:7233"
+    # for sidecar containers, add containers here with restartPolicy: Always
+    additionalInitContainers: []
+    resources: {}
+    containerSecurityContext: {}
+    securityContext: {}
+    minReadySeconds: 0
+    podDisruptionBudget: {}
+    serviceAccount: {}
+  web:
+    # additionalInitContainers: []
+    enabled: true
+    # replicaCount: 1
+    image:
+      repository: temporalio/ui
+      # tag: 2.56.1
+      pullPolicy: IfNotPresent
+    service:
+      # set type to NodePort if access to web needs access from outside the cluster
+      # for more info see https://kubernetes.io/docs/concepts/services-networking/service/#publishing-services-service-types
+      type: ClusterIP
+      # The below clusterIP setting can be set to "None" to make the temporal-web service headless.
+      # Note that this requires the web.service.type to be the default ClusterIP value.
+      # clusterIP:
+      port: 8080
+      appProtocol: http
+      annotations: {}
+      # loadBalancerIP:
+    # Override the address the UI uses to connect to the Temporal frontend.
+    # Defaults to <fullname>-frontend.<namespace>.svc:<server.frontend.service.port>.
+    # Useful when running a proxy sidecar that intercepts gRPC traffic.
+    # temporalAddress: "localhost:7233"
+    readinessProbe:
+      initialDelaySeconds: 10
+      httpGet:
+        path: /healthz
+        port: http
+    deploymentLabels: {}
+    deploymentAnnotations: {}
+    deploymentStrategy: {}
+    podAnnotations: {}
+    podLabels: {}
+    resources: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    additionalVolumes: []
+    additionalVolumeMounts: []
+    # Wire TLS for the connection from the Web UI to the frontend. Point at an
+    # existing kubernetes.io/tls secret; the chart mounts it and sets the
+    # TEMPORAL_TLS_* environment variables. The secret needs ca.crt to verify the
+    # frontend, plus tls.crt + tls.key when the frontend requires client
+    # certificates (server.tls.frontend.requireClientAuth: true).
+    tls:
+      enabled: false
+      secretName: ""
+      mountPath: /etc/temporal/tls
+      # DNS name expected in the frontend server certificate. Required when
+      # enableHostVerification is true.
+      serverName: ""
+      # Verify the frontend certificate against serverName.
+      enableHostVerification: false
+    # Adjust Web UI config with environment variables:
+    # https://docs.temporal.io/references/web-ui-environment-variables
+    additionalEnv: []
+    additionalEnvSecretName: ""
+    additionalEnvConfigMapName: ""
+    containerSecurityContext: {}
+    securityContext: {}
+    topologySpreadConstraints: []
+    minReadySeconds: 0
+    podDisruptionBudget: {}
+    serviceAccount: {}
+  schema:
+    # Use Helm hooks to ensure schema setup completes before server pods start.
+    # Set to false if using Flux, Rancher or Terraform.
+    useHelmHooks: true
+    backoffLimit: 100
+    activeDeadlineSeconds: null
+    ttlSecondsAfterFinished: 86400
+    jobAnnotations: {}
+    podAnnotations: {}
+    podLabels: {}
+    resources: {}
+    containerSecurityContext: {}
+    securityContext: {}
+    serviceAccount: {}
+
+# MARK: - Temporal Proxy
+
+proxy:
+  enabled: false
+
+  # Proxy configuration, matching the temporal-proxy config schema.
+  # See charts/temporal-proxy/README.md for the config supply model.
+  config:
+    upstreams:
+      - name: default
+        hostPort: localhost:7233
+
+    routing:
+      default: default
+
+  # Refuse to run a proxy without an encryption key, so an upgrade or config change cannot deploy a proxy that
+  # forwards payloads in plaintext. When true, rendering fails unless config.encryption.default.uri is set, and the
+  # proxy is started with PROXY_REQUIRE_ENCRYPTION=true so it also refuses to start without a key. It checks for a
+  # key rather than encryption.enabled, so a decrypt-only proxy (a key with enabled: false) is allowed.
+  # Recommended for production.
+  requireEncryption: false
+
+  # Extra environment variables for the proxy container. Use these to supply
+  # values referenced with ${VAR} in the config (e.g. Temporal Cloud account id,
+  # KMS credentials). Chart-generated secret env vars are merged in automatically.
+  env: []
+    # - name: TEMPORAL_ACCOUNT
+    #   value: a1b2c
+    # - name: TEMPORAL_API_KEY
+    #   valueFrom:
+    #     secretKeyRef:
+    #       name: temporal-cloud
+    #       key: api-key
+
+  # Populate environment variables from Secrets or ConfigMaps.
+  envFrom: []
+    # - configMapRef:
+    #     name: my-configmap
+    # - secretRef:
+    #     name: proxy-env
+
+  # This will set the replicaset count more information can be found here:
+  # https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/
+  replicaCount: 1
+
+  # Deployment rollout strategy. Clients hold long-lived gRPC connections that do not rebalance, and
+  # the tcpSocket readiness probe cannot catch every broken pod (TLS errors, upstream or KMS loss after
+  # start), so the default never removes a serving pod before its replacement is Ready: a bad version
+  # stalls the rollout instead of dropping capacity. Use `maxSurge: 0, maxUnavailable: 1` when the
+  # cluster runs peak+1 replicas with no free node slot for a surge pod; that relies on readiness
+  # catching a broken pod. Set to null to use the Kubernetes default (25% surge, 25% unavailable).
+  # https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#strategy
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  # A new pod must stay Ready for this many seconds before the rollout continues.
+  minReadySeconds: 15
+
+  # This sets the container image more information can be found here:
+  # https://kubernetes.io/docs/concepts/containers/images/
+  image:
+    repository: temporalio/temporal-proxy
+    # This sets the pull policy for images.
+    pullPolicy: IfNotPresent
+    # Overrides the image tag whose default is the chart appVersion.
+    tag: ""
+
+  # This is for the secrets for pulling an image from a private repository more information can be found here:
+  # https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/
+  imagePullSecrets: []
+
+  # This is for setting Kubernetes Annotations to a Pod.
+  # For more information checkout: https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/
+  podAnnotations: {}
+
+  # This is for setting Kubernetes Labels to a Pod.
+  # For more information checkout: https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/
+  podLabels: {}
+
+  podSecurityContext: {}
+    # fsGroup: 2000
+
+  securityContext: {}
+    # capabilities:
+    #   drop:
+    #   - ALL
+    # readOnlyRootFilesystem: true
+    # runAsNonRoot: true
+    # runAsUser: 1000
+
+  # This is for setting up a service more information can be found here:
+  # https://kubernetes.io/docs/concepts/services-networking/service/
+  service:
+    # This sets the service type more information can be found here:
+    # https://kubernetes.io/docs/concepts/services-networking/service/#publishing-services-service-types
+    type: ClusterIP
+    # This sets the ports more information can be found here:
+    # https://kubernetes.io/docs/concepts/services-networking/service/#field-spec-ports
+    port: 8443
+
+  resources: {}
+    # We usually recommend not to specify default resources and to leave this as a conscious
+    # choice for the user. This also increases chances charts run on environments with little
+    # resources, such as Minikube. If you do want to specify resources, uncomment the following
+    # lines, adjust them as necessary, and remove the curly braces after 'resources:'.
+    # limits:
+    #   cpu: 100m
+    #   memory: 128Mi
+    # requests:
+    #   cpu: 100m
+    #   memory: 128Mi
+
+  # This is to setup the liveness and readiness probes more information can be found here:
+  # https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/
+  # The proxy serves gRPC only, so the probes check that the listener accepts TCP connections.
+  livenessProbe:
+    tcpSocket:
+      port: http
+
+  readinessProbe:
+    tcpSocket:
+      port: http
+
+  # Time Kubernetes waits after the preStop hook starts before sending SIGKILL. It must cover the
+  # preStop sleep plus the proxy's own 30s shutdown budget.
+  terminationGracePeriodSeconds: 60
+
+  # Runs before SIGTERM. The sleep keeps the proxy serving while the pod is removed from Service
+  # endpoints, so in-flight and newly routed requests are not dropped. Uses the native sleep action
+  # (Kubernetes 1.30+) because the image has no shell.
+  lifecycle:
+    preStop:
+      sleep:
+        seconds: 15
+
+  # This section is for setting up autoscaling more information can be found here:
+  # https://kubernetes.io/docs/concepts/workloads/autoscaling/
+  # The proxy is CPU-bound and clients hold long-lived gRPC connections that don't rebalance: a new
+  # replica only picks up new connections, and removing a loaded pod forces its clients to reconnect.
+  # The defaults scale up fairly quickly and scale down slowly, one pod at a time.
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 65
+    # Off by default: RSS is sticky and does not fall with load, so a memory target scales up but never back down.
+    targetMemoryUtilizationPercentage: null
+    # HPA scaling behavior, rendered verbatim into spec.behavior. Set to null to use the Kubernetes defaults.
+    # https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/#configurable-scaling-behavior
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 60
+        policies:
+          - type: Pods
+            value: 2
+            periodSeconds: 60
+      scaleDown:
+        stabilizationWindowSeconds: 900
+        policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 300
+
+  # Additional volumes on the output Deployment definition.
+  volumes: []
+    # - name: foo
+    #   secret:
+    #     secretName: mysecret
+    #     optional: false
+
+  # Additional volumeMounts on the output Deployment definition.
+  volumeMounts: []
+    # - name: foo
+    #   mountPath: "/etc/foo"
+    #   readOnly: true
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+  # This is for setting up a PodDisruptionBudget more information can be found here:
+  # https://kubernetes.io/docs/concepts/workloads/pods/disruptions/
+  podDisruptionBudget: {}
+    # minAvailable: 1
+
+  # Array of extra K8s manifests to deploy, e.g. an ExternalSecret for upstream mTLS credentials.
+  # Note: unlike the chart's other templates, these objects are rendered as-is and do not
+  # automatically inherit the release namespace, labels, or other chart-wide values.
+  extraObjects: []
+
+# MARK: - External Secret
+
+secret:
+  enabled: false
+
+  generators: []
+    # - kind: Password
+    #   name: temporal-password-generator
+    #   generator:
+    #     passwordSpec:
+    #       length: 42
+    #       digits: 5
+    #       symbols: 5
+    #       symbolCharacters: -_$@
+    #       noUpper: false
+    #       allowRepeat: true
+
+# MARK: - Database
+
+data:
+  enabled: false
+  postgres:
+    enabled: false
+    postgresVersion: 17
+    # Volumes and backups survive deleting the cluster. Add `percona.com/delete-pvc` or
+    # `percona.com/delete-backups` to remove them with it.
+    finalizers:
+      - percona.com/delete-ssl
+    instances:
+      - name: vault
+        replicas: 3
+        dataVolumeClaimSpec:
+          storageClassName: ""
+          resources:
+            requests:
+              storage: 1Gi
+    proxy:
+      pgBouncer:
+        replicas: 2
+    backups:
+      enabled: true
+      trackLatestRestorableTime: true
+
+# MARK: - Cert Manager
+
+ca:
+  enabled: false
+
+  issuers: []
+    # - name: ca-issuer-temporal
+    #   selfSigned: true
+    #   secret:
+    #     create: false
+
+# MARK: - Gateway
+
+gateway:
+  enabled: false
+
+  gateways: []
+    # - name: temporal-gateway
+    #   className: envoy
+    #   listeners:
+    #     - name: https
+    #       port: 443
+    #       protocol: HTTPS
+    #       hostname: "*.temporal.local"
+    #       allowedRoutes:
+    #         namespaces:
+    #           from: Same
+    #       tls:
+    #         mode: Terminate
+    #         certificateRefs:
+    #           - name: temporal-gw-cert
+    #             issuer: ca-issuer-temporal
+    #             type: Issuer
+
+  routes: []
+    # - name: temporal-web
+    #   kind: HTTPRoute
+    #   hostnames:
+    #     - temporal.example.com
+    #   rules:
+    #     - backendRefs:
+    #         - name: temporal-server-web
+    #           port: 8080
+    #   listeners:
+    #     - name: temporal-gateway

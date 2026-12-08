@@ -1,0 +1,125 @@
+Temporal — {{ .Release.Name }} deployed to namespace {{ .Release.Namespace }}.
+
+{{- $server := .Values.temporal.fullnameOverride | default (ternary .Release.Name (printf "%s-temporal" .Release.Name) (contains "temporal" .Release.Name)) }}
+{{- $proxy := .Values.proxy.fullnameOverride | default (ternary .Release.Name (printf "%s-proxy" .Release.Name) (contains "proxy" .Release.Name)) }}
+
+{{- if .Values.temporal.enabled }}
+{{- $tls := .Values.temporal.server.tls.frontend }}
+{{- $persistence := .Values.temporal.server.config.persistence }}
+
+Temporal server is ENABLED.
+  Frontend (gRPC): {{ $server }}-frontend.{{ .Release.Namespace }}.svc:{{ .Values.temporal.server.frontend.service.port }}
+{{- if and $tls.enabled $tls.requireClientAuth }}
+  Access:          mutual TLS, server name {{ $tls.serverName }}, client certificate signed by the CA in secret `{{ $tls.secretName }}`
+{{- else if $tls.enabled }}
+  Access:          TLS, server name {{ $tls.serverName }}. WARNING: clients are NOT authenticated.
+{{- else if not .Values.temporal.server.config.authorization }}
+  Access:          WARNING: no TLS and no authorization. Do not expose the frontend outside the cluster.
+{{- end }}
+{{- if .Values.temporal.web.enabled }}
+  Web UI:          kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $server }}-web {{ .Values.temporal.web.service.port }}:{{ .Values.temporal.web.service.port }}
+{{- end }}
+  History shards:  {{ $persistence.numHistoryShards }} (cannot be changed after the first install)
+
+Check the server:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- if .Values.temporal.admintools.enabled }}
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ $server }}-admintools -- temporal operator cluster health
+{{- end }}
+{{- if .Values.temporal.server.config.namespaces.create }}
+
+Temporal namespaces (created by a job):
+{{- range .Values.temporal.server.config.namespaces.namespace }}
+  - {{ .name }}{{ with .retention }} (retention {{ . }}){{ end }}
+{{- end }}
+{{- end }}
+{{- if .Values.temporal.server.archival }}
+
+Archival is configured. Namespace defaults apply only to namespaces created afterwards.
+{{- end }}
+{{- if and .Values.data.enabled .Values.data.postgres.enabled (or .Values.temporal.schema.useHelmHooks .Values.temporal.server.config.namespaces.useHelmHooks) }}
+
+WARNING: the database is part of this release but Helm hooks are on, so the install can stall waiting
+for it. Set temporal.schema.useHelmHooks and temporal.server.config.namespaces.useHelmHooks to false.
+{{- end }}
+{{- end }}
+
+{{- if .Values.proxy.enabled }}
+
+Temporal proxy is ENABLED.
+  Address:   {{ $proxy }}.{{ .Release.Namespace }}.svc:{{ .Values.proxy.service.port }}
+  Upstreams:
+{{- range .Values.proxy.config.upstreams }}
+    - {{ .name }}: {{ .hostPort }}{{ if not .tls }} (plaintext){{ end }}
+{{- end }}
+{{- if not (and .Values.proxy.config.tls .Values.proxy.config.tls.caKey) }}
+  WARNING: the proxy does not require client certificates from its clients. Keep it internal unless
+  another authentication method is configured in proxy.config.auth.
+{{- end }}
+{{- if not .Values.proxy.requireEncryption }}
+  Payload encryption is not enforced (proxy.requireEncryption=false).
+{{- end }}
+{{- end }}
+
+{{- if or .Values.crd.enabled .Values.operator.enabled }}
+
+Worker controller:
+{{- if .Values.crd.enabled }}
+  CRDs are ENABLED. They are release resources: uninstalling this release deletes them, and with them
+  every connection and WorkerDeployment in the cluster.
+{{- end }}
+{{- if .Values.operator.enabled }}
+  Controller is ENABLED:
+    kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+{{- end }}
+{{- end }}
+
+{{- if .Values.worker.connection.enabled }}
+
+ClusterConnection `{{ .Values.worker.connection.name }}` -> {{ .Values.worker.connection.spec.hostPort }}
+{{- with .Values.worker.connection.spec.mutualTLSSecretRef }}
+  Secret `{{ .name }}` must exist in the namespace of every WorkerDeployment that uses this connection.
+{{- end }}
+{{- end }}
+
+{{- if .Values.worker.deployments }}
+
+Worker deployments:
+{{- range .Values.worker.deployments }}
+  - {{ .namespace | default $.Release.Namespace }}/{{ .name }}
+{{- end }}
+  kubectl get workerdeployments.temporal.io -A
+{{- end }}
+
+{{- if .Values.worker.resources }}
+
+Worker resource templates:
+{{- range .Values.worker.resources }}
+  - {{ .namespace | default $.Release.Namespace }}/{{ .name }}
+{{- end }}
+{{- end }}
+
+{{- if and .Values.data.enabled .Values.data.postgres.enabled }}
+
+Database: Percona PostgreSQL cluster (subchart: data)
+  kubectl -n {{ .Release.Namespace }} get perconapgcluster
+{{- if has "percona.com/delete-pvc" (.Values.data.postgres.finalizers | default list) }}
+  WARNING: deleting the cluster also deletes its volumes (finalizer percona.com/delete-pvc).
+{{- end }}
+{{- end }}
+
+{{- if and .Values.ca.enabled .Values.ca.certificates }}
+
+Certificates (secret `<name>-tls`; not removed on uninstall):
+{{- range .Values.ca.certificates }}
+  - {{ .name }}
+{{- end }}
+{{- end }}
+
+{{- if and .Values.gateway.enabled .Values.gateway.routes }}
+
+Routes:
+{{- range .Values.gateway.routes }}
+  - {{ .kind }} {{ .name }}{{ with .hostnames }}: {{ join ", " . }}{{ end }}
+{{- end }}
+{{- end }}

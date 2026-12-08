@@ -1,0 +1,13 @@
+{{- if .Values.worker.connection.enabled }}
+---
+apiVersion: temporal.io/v1alpha1
+kind: ClusterConnection
+metadata:
+  name: {{ .Values.worker.connection.name }}
+  labels:
+    {{- include "temporal.labels" $ | nindent 4 }}
+{{- with .Values.worker.connection.spec }}
+spec:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
