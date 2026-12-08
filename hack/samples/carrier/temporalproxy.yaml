@@ -1,0 +1,93 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: temporal
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: temporal-proxy
+  namespace: temporal
+spec:
+  interval: 10m0s
+  releaseName: temporal-proxy
+  timeout: 15m0s
+  dependsOn:
+    - name: gateway
+      namespace: kube-system
+  chart:
+    spec:
+      interval: 5m
+      chart: temporal
+      version: 1.8.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    proxy:
+      enabled: true
+      # Payloads are forwarded unencrypted until a KMS key is set in `config.encryption`.
+      requireEncryption: false
+      config:
+        # The proxy holds a certificate for the server, so it requires one from its clients.
+        tls:
+          secretName: temporal-proxy-server-tls
+          caKey: ca.crt
+        upstreams:
+          - name: default
+            hostPort: temporal-grpc.${DOMAIN_NAME}:443
+            tls:
+              secretName: temporal-proxy-client-tls
+              caKey: ca.crt
+        routing:
+          default: default
+      env: []
+        # - name: TEMPORAL_ACCOUNT
+        #   value: a1b2c
+        # - name: TEMPORAL_API_KEY
+        #   valueFrom:
+        #     secretKeyRef:
+        #       name: temporal-cloud
+        #       key: api-key
+      envFrom: []
+        # - configMapRef:
+        #     name: my-configmap
+        # - secretRef:
+        #     name: proxy-env
+      volumes: []
+        # - name: foo
+        #   secret:
+        #     secretName: mysecret
+        #     optional: false
+      volumeMounts: []
+        # - name: foo
+        #   mountPath: "/etc/foo"
+        #   readOnly: true
+      extraObjects: []
+    gateway:
+      enabled: true
+      routes:
+        - name: temporal-proxy
+          kind: TLSRoute
+          hostnames:
+            - temporal-proxy.${DOMAIN_NAME}
+          rules:
+            - backendRefs:
+                - name: temporal-proxy
+                  port: 8443
+          listeners:
+            - name: default-gateway-listeners
+              kind: ListenerSet
+              namespace: kube-system
+              sectionName: tls
+    secret:
+      enabled: false
