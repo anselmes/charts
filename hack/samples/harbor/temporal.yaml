@@ -1,0 +1,687 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: temporal
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: temporal-oidc-client
+  namespace: iam
+spec:
+  interval: 10m0s
+  releaseName: temporal-oidc-client
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+    - name: keycloak
+      namespace: iam
+  chart:
+    spec:
+      interval: 5m
+      chart: keycloak
+      version: 26.8.2
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    keycloak:
+      enabled: false
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: temporal-oidc-client
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: "0"
+            target:
+              creationPolicy: Owner
+              template:
+                metadata:
+                  labels:
+                    operator.keycloak.org/kind: KeycloakOIDCClient
+                data:
+                  client-secret: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+    clients:
+      - type: KeycloakOIDCClient
+        name: temporal
+        keycloakRef: keycloak
+        realmRef: ${KEYCLOAK_REALM_NAME}
+        client:
+          enabled: true
+          loginFlows:
+            - STANDARD
+          redirectUris:
+            - https://temporal.${DOMAIN_NAME}/*
+          auth:
+            method: client-secret
+            secretRef:
+              name: temporal-oidc-client
+              key: client-secret
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: temporal-credentials
+  namespace: minio
+spec:
+  interval: 10m0s
+  releaseName: temporal-credentials
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+  chart:
+    spec:
+      interval: 5m
+      chart: eso
+      version: 2.15.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  values:
+    externalSecrets:
+      - name: temporal-minio-secret
+        externalSecretSpec:
+          refreshPolicy: CreatedOnce
+          target:
+            creationPolicy: Orphan
+            immutable: true
+            template:
+              data:
+                PASSWORD: "{{ .password }}"
+          dataFrom:
+            - sourceRef:
+                generatorRef:
+                  apiVersion: generators.external-secrets.io/v1alpha1
+                  kind: ClusterGenerator
+                  name: password-generator
+      # S3 credentials for archival, read by the server as AWS SDK env vars. The access key is the MinIO user created by `temporal-object-store`.
+      - name: temporal-minio-secret
+        namespace: temporal
+        hook: post-install,post-upgrade
+        externalSecretSpec:
+          refreshInterval: 1h
+          secretStoreRef:
+            name: temporal-minio-secret-store
+            kind: SecretStore
+          target:
+            creationPolicy: Owner
+            template:
+              data:
+                AWS_ACCESS_KEY_ID: temporal
+                AWS_SECRET_ACCESS_KEY: "{{ .PASSWORD }}"
+          data:
+            - secretKey: PASSWORD
+              remoteRef:
+                key: temporal-minio-secret
+                property: PASSWORD
+    # temporal pulls the password from minio with a namespaced SecretStore that can read only this secret.
+    storeAccess:
+      - name: temporal-minio-reader
+        resourceNames:
+          - temporal-minio-secret
+        serviceAccount:
+          name: temporal-minio-reader
+          namespace: temporal
+    secretStores:
+      - kind: SecretStore
+        name: temporal-minio-secret-store
+        namespace: temporal
+        provider:
+          kubernetes:
+            remoteNamespace: minio
+            server:
+              caProvider:
+                type: ConfigMap
+                name: kube-root-ca.crt
+                key: ca.crt
+            auth:
+              serviceAccount:
+                name: temporal-minio-reader
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: temporal-object-store
+  namespace: minio
+spec:
+  interval: 10m0s
+  releaseName: temporal-object-store
+  timeout: 15m0s
+  dependsOn:
+    - name: minio
+      namespace: minio
+    - name: minio-operator
+      namespace: operators
+    - name: temporal-credentials
+  chart:
+    spec:
+      interval: 5m
+      chart: aistor
+      version: 1.2.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  values:
+    job:
+      enabled: true
+      name: temporal-create-minio-bucket-job
+      commands:
+        - name: create-temporal-bucket
+          command:
+            - mc
+            - mb
+            - myminio/temporal
+        - name: add-minio-user
+          op: admin/user/add
+          args:
+            user: temporal
+            password: $(PASSWORD)
+          env:
+            - name: PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: temporal-minio-secret
+                  key: PASSWORD
+        - name: create-minio-policy
+          op: admin/policy/create
+          args:
+            name: temporalBucketAccess
+            policy: /policies/bucket-policy.json
+          volumeMounts:
+            - name: policies
+              mountPath: /policies
+          volumes:
+            - name: policies
+              configMap:
+                name: temporal-minio-policies
+                items:
+                  - key: bucket-policy.json
+                    path: bucket-policy.json
+        - name: attach-minio-policy
+          op: admin/policy/attach
+          dependsOn:
+            - add-minio-user
+            - create-minio-policy
+          args:
+            policy: temporalBucketAccess
+            user: temporal
+      serviceAccountName:
+        create: true
+        name: temporal-minio-job
+      config:
+        create: true
+        name: temporal-minio-policies
+        policy: |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Effect": "Allow",
+                "Action": ["s3:*"],
+                "Resource": [
+                  "arn:aws:s3:::temporal",
+                  "arn:aws:s3:::temporal/*"
+                ]
+              }
+            ]
+          }
+      objectStore:
+        name: minio
+        policy:
+          enabled: true
+          policies:
+            - consoleAdmin
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: temporal-server
+  namespace: temporal
+spec:
+  interval: 10m0s
+  releaseName: temporal-server
+  timeout: 15m0s
+  dependsOn:
+    - name: cert-manager
+      namespace: cert-manager
+    - name: external-secrets-generator
+      namespace: sre
+    - name: external-secrets-store-iam
+      namespace: iam
+    - name: gateway
+      namespace: kube-system
+    - name: operator
+      namespace: operators
+    - name: temporal-credentials
+      namespace: minio
+    - name: temporal-object-store
+      namespace: minio
+    - name: temporal-oidc-client
+      namespace: iam
+    - name: trust
+      namespace: cert-manager
+  chart:
+    spec:
+      interval: 5m
+      chart: temporal
+      version: 1.8.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    temporal:
+      enabled: true
+      # Hooks must stay off: the schema job needs the database created by this same release, so a
+      # pre-install hook would wait forever.
+      schema:
+        useHelmHooks: false
+      server:
+        # Mutual TLS: the frontend rejects clients without a certificate from `temporal-ca`.
+        tls:
+          internode:
+            enabled: true
+            secretName: temporal-internode-tls
+            serverName: temporal-internode
+            requireClientAuth: true
+          frontend:
+            enabled: true
+            secretName: temporal-frontend-tls
+            serverName: temporal-grpc.${DOMAIN_NAME}
+            requireClientAuth: true
+        additionalEnv:
+          - name: AWS_ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: temporal-minio-secret
+                key: AWS_ACCESS_KEY_ID
+          - name: AWS_SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef:
+                name: temporal-minio-secret
+                key: AWS_SECRET_ACCESS_KEY
+          # The S3 endpoint is served by the default gateway, signed by `ca-issuer`.
+          - name: AWS_CA_BUNDLE
+            value: /etc/temporal/ca/ca.crt
+        additionalVolumes:
+          - name: ca-issuer
+            secret:
+              secretName: ca-issuer
+        additionalVolumeMounts:
+          - name: ca-issuer
+            mountPath: /etc/temporal/ca
+            readOnly: true
+        archival:
+          history:
+            state: enabled
+            enableRead: true
+            provider:
+              s3store:
+                region: ${MINIO_SITE_REGION}
+                endpoint: https://s3.${DOMAIN_NAME}
+                s3ForcePathStyle: true
+          visibility:
+            state: enabled
+            enableRead: true
+            provider:
+              s3store:
+                region: ${MINIO_SITE_REGION}
+                endpoint: https://s3.${DOMAIN_NAME}
+                s3ForcePathStyle: true
+        # Applied to namespaces at creation time only.
+        namespaceDefaults:
+          archival:
+            history:
+              state: enabled
+              URI: s3://temporal/history
+            visibility:
+              state: enabled
+              URI: s3://temporal/visibility
+        config:
+          persistence:
+            defaultStore: default
+            visibilityStore: visibility
+            numHistoryShards: 512
+            datastores:
+              # Percona creates the databases and the user; the chart only manages the schema.
+              # Connects to the primary, not pgBouncer, whose transaction pooling breaks
+              # prepared statements.
+              default:
+                sql:
+                  createDatabase: false
+                  manageSchema: true
+                  pluginName: postgres12_pgx
+                  driverName: postgres12_pgx
+                  databaseName: temporal
+                  connectAddr: temporal-postgres-primary.temporal.svc.cluster.local:5432
+                  connectProtocol: tcp
+                  user: temporal
+                  existingSecret: temporal-postgres-pguser-temporal
+                  secretKey: password
+                  tls:
+                    enabled: true
+                    enableHostVerification: false
+              visibility:
+                sql:
+                  createDatabase: false
+                  manageSchema: true
+                  pluginName: postgres12_pgx
+                  driverName: postgres12_pgx
+                  databaseName: temporal_visibility
+                  connectAddr: temporal-postgres-primary.temporal.svc.cluster.local:5432
+                  connectProtocol: tcp
+                  user: temporal
+                  existingSecret: temporal-postgres-pguser-temporal
+                  secretKey: password
+                  tls:
+                    enabled: true
+                    enableHostVerification: false
+          namespaces:
+            create: true
+            useHelmHooks: false
+            namespace:
+              - name: default
+                retention: 3d
+              - name: sandbox
+                retention: 3d
+      # OIDC protects the Web UI; the UI itself reaches the frontend with a client certificate.
+      web:
+        tls:
+          enabled: true
+          secretName: temporal-web-tls
+          serverName: temporal-grpc.${DOMAIN_NAME}
+          enableHostVerification: true
+        additionalEnv:
+          - name: TEMPORAL_AUTH_ENABLED
+            value: "true"
+          - name: TEMPORAL_AUTH_PROVIDER_URL
+            value: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}
+          - name: TEMPORAL_AUTH_CLIENT_ID
+            value: temporal
+          - name: TEMPORAL_AUTH_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: temporal-oidc-credential
+                key: clientSecret
+          - name: TEMPORAL_AUTH_CALLBACK_URL
+            value: https://temporal.${DOMAIN_NAME}/auth/sso/callback
+          - name: TEMPORAL_AUTH_SCOPES
+            value: openid,profile,email
+          # Adds `ca-issuer` to the system roots for Keycloak discovery.
+          - name: SSL_CERT_DIR
+            value: /etc/temporal/ca
+        additionalVolumes:
+          - name: ca-issuer
+            secret:
+              secretName: ca-issuer
+        additionalVolumeMounts:
+          - name: ca-issuer
+            mountPath: /etc/temporal/ca
+            readOnly: true
+    secret:
+      enabled: true
+      externalSecrets:
+        # Web UI OIDC client secret, copied from `iam` (`temporal-oidc-client`).
+        - kind: ExternalSecret
+          name: temporal-oidc-credential
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: external-secrets-store-iam
+              kind: SecretStore
+            target:
+              creationPolicy: Owner
+            data:
+              - secretKey: clientSecret
+                remoteRef:
+                  key: temporal-oidc-client
+                  property: client-secret
+      # Lets `default` read the worker's client certificate, and nothing else, from `temporal`.
+      storeAccess:
+        - name: temporal-worker-client-reader
+          resourceNames:
+            - temporal-worker-client-tls
+          serviceAccount:
+            name: temporal-worker-client-reader
+            namespace: default
+      secretStores:
+        - kind: SecretStore
+          name: temporal-secret-store
+          namespace: default
+          provider:
+            kubernetes:
+              remoteNamespace: temporal
+              server:
+                caProvider:
+                  type: ConfigMap
+                  name: kube-root-ca.crt
+                  key: ca.crt
+              auth:
+                serviceAccount:
+                  name: temporal-worker-client-reader
+    data:
+      enabled: true
+      postgres:
+        enabled: true
+        fullnameOverride: temporal-postgres
+        postgresVersion: 17
+        users:
+          - name: temporal
+            databases:
+              - temporal
+              - temporal_visibility
+        # temporal-sql-tool creates its tables in the user's own schema (PostgreSQL 15+ closes `public`).
+        autoCreateUserSchema: true
+        instances:
+          - name: temporaldb
+            replicas: 1
+            dataVolumeClaimSpec:
+              accessModes:
+                - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 5Gi
+        proxy:
+          pgBouncer:
+            replicas: 1
+        # The Percona operator needs the pgbackrest block even without schedules
+        backups:
+          enabled: true
+    # A CA used only by Temporal: holding a certificate it signed is what grants access to the
+    # frontend and proxy. Its issuer is namespaced, so only `temporal` can request one, and every
+    # certificate is issued here, into `<certificate>-tls` secrets, before the install.
+    ca:
+      enabled: true
+      issuers:
+        - name: temporal-ca-self-signed
+          selfSigned: true
+          hook: pre-install,pre-upgrade
+          wait: true
+          secret:
+            create: false
+        - name: temporal-ca
+          type: ca
+          hook: pre-install,pre-upgrade
+          hookWeight: 20
+          wait: true
+          secret:
+            name: temporal-ca-tls
+            create: false
+      certificates:
+        - name: temporal-ca
+          hook: pre-install,pre-upgrade
+          wait: true
+          isCA: true
+          duration: 87600h
+          renewal: 8760h
+          dns:
+            name: temporal-ca
+            aliases: []
+            addresses: []
+            usages:
+              - cert sign
+              - crl sign
+          issuerRef:
+            name: temporal-ca-self-signed
+            kind: Issuer
+        - name: temporal-internode
+          hook: pre-install,pre-upgrade
+          hookWeight: 30
+          wait: true
+          duration: 2160h
+          renewal: 720h
+          dns:
+            name: temporal-internode
+            aliases:
+              - temporal-internode
+            addresses: []
+            usages:
+              - server auth
+              - client auth
+          issuerRef:
+            name: temporal-ca
+            kind: Issuer
+        - name: temporal-frontend
+          hook: pre-install,pre-upgrade
+          hookWeight: 30
+          wait: true
+          duration: 2160h
+          renewal: 720h
+          dns:
+            name: temporal-frontend
+            aliases:
+              - temporal-grpc.${DOMAIN_NAME}
+            addresses: []
+            usages:
+              - server auth
+              - client auth
+          issuerRef:
+            name: temporal-ca
+            kind: Issuer
+        - name: temporal-web
+          hook: pre-install,pre-upgrade
+          hookWeight: 30
+          wait: true
+          duration: 2160h
+          renewal: 720h
+          dns:
+            name: temporal-web
+            aliases: []
+            addresses: []
+            usages:
+              - client auth
+          issuerRef:
+            name: temporal-ca
+            kind: Issuer
+        - name: temporal-proxy-server
+          hook: pre-install,pre-upgrade
+          hookWeight: 30
+          wait: true
+          duration: 2160h
+          renewal: 720h
+          dns:
+            name: temporal-proxy-server
+            aliases:
+              - temporal-proxy.${DOMAIN_NAME}
+            addresses: []
+            usages:
+              - server auth
+          issuerRef:
+            name: temporal-ca
+            kind: Issuer
+        - name: temporal-proxy-client
+          hook: pre-install,pre-upgrade
+          hookWeight: 30
+          wait: true
+          duration: 2160h
+          renewal: 720h
+          dns:
+            name: temporal-proxy-client
+            aliases: []
+            addresses: []
+            usages:
+              - client auth
+          issuerRef:
+            name: temporal-ca
+            kind: Issuer
+        - name: temporal-worker-client
+          hook: pre-install,pre-upgrade
+          hookWeight: 30
+          wait: true
+          duration: 2160h
+          renewal: 720h
+          dns:
+            name: temporal-worker-client
+            aliases: []
+            addresses: []
+            usages:
+              - client auth
+          issuerRef:
+            name: temporal-ca
+            kind: Issuer
+    gateway:
+      enabled: true
+      routes:
+        # Passthrough: the frontend terminates TLS and checks the client certificate itself.
+        - name: temporal-grpc
+          kind: TLSRoute
+          hostnames:
+            - temporal-grpc.${DOMAIN_NAME}
+          rules:
+            - backendRefs:
+                - name: temporal-server-frontend
+                  port: 7233
+          listeners:
+            - name: default-gateway-listeners
+              kind: ListenerSet
+              namespace: kube-system
+              sectionName: tls
+        - name: temporal-web
+          kind: HTTPRoute
+          hostnames:
+            - temporal.${DOMAIN_NAME}
+          rules:
+            - backendRefs:
+                - name: temporal-server-web
+                  port: 8080
+          listeners:
+            - name: default-gateway-listeners
+              kind: ListenerSet
+              namespace: kube-system

@@ -154,6 +154,7 @@ spec:
                 - name: msr-admins
                 - name: netbox-admins
                 - name: sonar-administrators
+                - name: temporal-admins
                 - name: vault-admins
                 - name: consoleAdmin
                   attributes:
@@ -329,6 +330,12 @@ spec:
         serviceAccount:
           name: oidc-client-reader
           namespace: cicd
+      - name: oidc-client-reader-temporal
+        resourceNames:
+          - temporal-oidc-client
+        serviceAccount:
+          name: oidc-client-reader
+          namespace: temporal
     secretStores:
       - kind: SecretStore
         name: external-secrets-store-iam
@@ -361,6 +368,20 @@ spec:
       - kind: SecretStore
         name: external-secrets-store-iam
         namespace: cicd
+        provider:
+          kubernetes:
+            remoteNamespace: iam
+            server:
+              caProvider:
+                type: ConfigMap
+                name: kube-root-ca.crt
+                key: ca.crt
+            auth:
+              serviceAccount:
+                name: oidc-client-reader
+      - kind: SecretStore
+        name: external-secrets-store-iam
+        namespace: temporal
         provider:
           kubernetes:
             remoteNamespace: iam
