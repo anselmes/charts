@@ -90,14 +90,15 @@ Applications register with Keycloak through `KeycloakOIDCClient` resources, rend
 Keycloak resource, so each `*-keycloak-client` release uses `targetNamespace: iam`. The client secret
 is generated in `iam` and synced into the application's namespace by a ClusterSecretStore:
 
-| Application | Sample                | Client release          | Secret in the application namespace |
-| ----------- | --------------------- | ----------------------- | ----------------------------------- |
-| Coder       | `harbor/coder.yaml`   | `coder-oidc-client`     | `coder-oidc-credential` in `cicd`   |
-| Gitea       | `harbor/gitea.yaml`   | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`   |
-| MinIO       | `optional/minio.yaml` | `minio-keycloak-client` | `minio-oidc-client` in `minio`      |
-| MSR         | `harbor/msr.yaml`     | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`     |
-| NetBox      | `ucp/netbox.yaml`     | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`   |
-| Vault       | `ucp/vault.yaml`      | `vault-keycloak-client` | `vault-oidc-client` in `ucp`        |
+| Application | Sample                 | Client release          | Secret in the application namespace      |
+| ----------- | ---------------------- | ----------------------- | ---------------------------------------- |
+| Coder       | `harbor/coder.yaml`    | `coder-oidc-client`     | `coder-oidc-credential` in `cicd`        |
+| Gitea       | `harbor/gitea.yaml`    | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`        |
+| MinIO       | `optional/minio.yaml`  | `minio-keycloak-client` | `minio-oidc-client` in `minio`           |
+| MSR         | `harbor/msr.yaml`      | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`          |
+| NetBox      | `ucp/netbox.yaml`      | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`        |
+| Temporal    | `harbor/temporal.yaml` | `temporal-oidc-client`  | `temporal-oidc-credential` in `temporal` |
+| Vault       | `ucp/vault.yaml`       | `vault-keycloak-client` | `vault-oidc-client` in `ucp`             |
 
 `harbor/keycloak.yaml` also creates the `external-secrets-store-iam` store and the read-only
 `oidc-client-reader` RBAC. The Role names each readable Secret, so add the Secret of any new client to
@@ -119,6 +120,7 @@ both happen only when it creates a new realm.
 | Gitea       | `gitea-admins` (only)     | `harbor/gitea.yaml` sets the OAuth source's `adminGroup`. Gitea accepts a single admin group, so, as with MSR, membership of `admins` alone gives no Gitea admin.                                                                     |
 | MSR         | `msr-admins` (only)       | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin.          |
 | NetBox      | `admins`, `netbox-admins` | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for these groups and clears it for everyone else. A token without a `groups` claim loses superuser.               |
+| Temporal    | none enforced             | `harbor/temporal.yaml` only signs users in to the Web UI, so every realm user has full access. The realm import creates `temporal-admins` for a future JWT setup (see Temporal, Authentication).                                      |
 | Vault       | `admins`, `vault-admins`  | The `admin` role accepts only users with one of these groups and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -method=oidc role=admin`.                |
 
 1. The realm import creates the `groups` scope. On a realm that already existed, create it by hand:
@@ -129,7 +131,7 @@ both happen only when it creates a new realm.
    Default scope. On a realm that already existed, add it. A client recreated on such a realm needs
    this step again.
 3. Under Groups, add your users to the groups of the table. `vault-admins`, `netbox-admins`,
-   `gitea-admins`, `coder-admins` and `msr-admins` are subgroups of `admins`, which the import creates. On a realm that already existed,
+   `gitea-admins`, `coder-admins`, `msr-admins` and `temporal-admins` are subgroups of `admins`, which the import creates. On a realm that already existed,
    create the missing subgroup under `admins`. Membership of `admins` grants admin on Vault,
    NetBox and Coder at once, but not on Gitea or MSR, which need `admins/gitea-admins` and `admins/msr-admins`. MinIO needs `admins/consoleAdmin`
    on top (see MinIO policy mapping).
@@ -259,7 +261,7 @@ seal key once the stack is up (the entrypoint does not create it, so the UI's Lo
 `hsm::<slot>::master-kek` key until you do). The probe is in the image; it creates an AES-256 key,
 activates it and prints its UID:
 
-```
+```shell
 docker compose -f hack/samples/compose.yml exec cosmian-softhsm \
   env KMIP_HOST=127.0.0.1 KMIP_PORT=5696 \
       KMIP_CLIENT_CERT=/pki/client.pem KMIP_CLIENT_KEY=/pki/client.key KMIP_CA_CERT=/pki/ca.pem \
@@ -289,7 +291,38 @@ Cosmian Helm chart and KMS provider docs, is not part of these samples yet.
 
 ```shell
 envsubst < hack/samples/harbor/msr.yaml | kubectl apply -f -
+envsubst < hack/samples/harbor/temporal.yaml | kubectl apply -f -
 ```
+
+### Temporal
+
+`harbor/temporal.yaml` installs the Temporal server and Web UI in the `temporal` namespace. It needs
+`harbor/keycloak.yaml` and `optional/minio.yaml` applied first.
+
+| Part     | Wiring                                                                                                                             |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Database | The `data` subchart creates Postgres (`temporal-postgres`) with the `temporal` and `temporal_visibility` databases.                |
+| Archival | History and visibility are archived to the `temporal` bucket in MinIO. The defaults apply to namespaces created after the install. |
+| Web UI   | `https://temporal.${DOMAIN_NAME}`, signed in through Keycloak. Every realm user has full access.                                   |
+| gRPC     | `temporal-grpc.${DOMAIN_NAME}:443`, a `TLSRoute` on the gateway's `tls` passthrough listener.                                      |
+| Proxy    | `temporal-proxy.${DOMAIN_NAME}:443` (`carrier/temporalproxy.yaml`), also a `TLSRoute`.                                             |
+| Worker   | `optional/temporalworker.yaml` connects to the server directly; the proxy address is commented out in the file.                    |
+
+The proxy and worker samples reach the server at `temporal-grpc.${DOMAIN_NAME}:443`. Payload
+encryption in the proxy is off.
+
+#### Authentication
+
+The sandbox uses mutual TLS: the frontend and the proxy accept only clients with a certificate signed
+by `temporal-ca`, a CA whose `Issuer` lives in the `temporal` namespace. `temporal-server` issues
+every certificate, and External Secrets copies the worker's certificate to `default`. The routes are
+`TLSRoute`s because Temporal must terminate TLS itself to check the client certificate. Any valid
+certificate has full admin access.
+
+For production, prefer JWT authorization with `GRPCRoute`s. The token travels inside each request, so
+the gateway can terminate TLS and route gRPC. This needs an identity provider that issues the claims
+Temporal expects, tokens for the workers, proxy and system jobs, and TLS on every hop. It is not
+wired in these samples.
 
 ## CI Service
 
@@ -456,6 +489,9 @@ Keycloak sign-in.
 ```shell
 envsubst < hack/samples/optional/cloudflare.yaml | kubectl apply -f -
 envsubst < hack/samples/optional/netbird.yaml | kubectl apply -f -
+
+envsubst < hack/samples/carrier/temporalproxy.yaml | kubectl apply -f -
+envsubst < hack/samples/optional/temporalworker.yaml | kubectl apply -f -
 
 kubectl apply -f hack/samples/carrier/kubevirt.yaml
 ```
