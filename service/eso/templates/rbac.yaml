@@ -2,7 +2,6 @@
 {{- $resourceCreatorName := "external-secrets-resource-creator" -}}
 {{- $existingServiceAccount := lookup "v1" "ServiceAccount" .Release.Namespace $resourceCreatorName -}}
 {{- $existingClusterRole := lookup "rbac.authorization.k8s.io/v1" "ClusterRole" "" $resourceCreatorName -}}
-{{- $existingClusterRoleBinding := lookup "rbac.authorization.k8s.io/v1" "ClusterRoleBinding" "" $resourceCreatorName -}}
 {{- if not $existingServiceAccount }}
 ---
 apiVersion: v1
@@ -65,30 +64,21 @@ rules:
       - get
       - list
 {{- end }}
+{{- /* One binding per namespace: releases running at the same time would overwrite a shared one. */}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $resourceCreatorName }}
+  name: {{ $resourceCreatorName }}-{{ .Release.Namespace }}
   labels:
     {{- include "eso.labels" . | nindent 4 }}
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: "-5"
 subjects:
-  {{- $subjects := list (dict "kind" "ServiceAccount" "name" $resourceCreatorName "namespace" .Release.Namespace) -}}
-  {{- if $existingClusterRoleBinding }}
-  {{- range $existingClusterRoleBinding.subjects }}
-  {{- if not (and (eq .kind "ServiceAccount") (eq .name $resourceCreatorName) (eq .namespace $.Release.Namespace)) }}
-  {{- $subjects = append $subjects . }}
-  {{- end }}
-  {{- end }}
-  {{- end }}
-  {{- range $subjects }}
-  - kind: {{ .kind }}
-    name: {{ .name }}
-    namespace: {{ .namespace }}
-  {{- end }}
+  - kind: ServiceAccount
+    name: {{ $resourceCreatorName }}
+    namespace: {{ .Release.Namespace }}
 roleRef:
   kind: ClusterRole
   name: {{ $resourceCreatorName }}
