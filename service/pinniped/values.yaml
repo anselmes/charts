@@ -2,15 +2,25 @@
 # MARK: - RBAC
 
 rbac: []
-# - name: kcm-ns-viewer
-#   namespace: kcm-system
+# Bindings for users and groups authenticated through the supervisor.
+# A RoleBinding is created in `namespace`, or in the `default` namespace when it is omitted.
+# `clusterWide: true` opts in to a ClusterRoleBinding instead; it needs `role.kind: ClusterRole`.
+# - name: devs-view-sandbox
+#   namespace: sandbox
 #   role:
 #     kind: ClusterRole
-#     name: kcm-namespace-viewer-role
+#     name: view
+#   subjects:
+#     - kind: Group
+#       name: devs
+# - name: admins-cluster-admin
+#   clusterWide: true
+#   role:
+#     kind: ClusterRole
+#     name: cluster-admin
 #   subjects:
 #     - kind: Group
 #       name: admins
-#       apiGroup: rbac.authorization.k8s.io
 
 # MARK: - Authentication
 
@@ -19,27 +29,43 @@ auth:
   name: default-supervisor-jwt-authenticator
   audience: kubernetes
   issuer:
-    url: https://pinniped-supervisor.ucp.svc.cluster.local/default
+    url: https://pinniped-supervisor.iam.svc.cluster.local/default
     # ca: |
     #   -----BEGIN CERTIFICATE-----
     #   -----END CERTIFICATE-----
+    # CA of the issuer, read from a Secret in the release namespace (alternative to inline `ca`).
+    # caSecret:
+    #   name: ca-issuer
+    #   key: ca.crt
 
 # MARK: - Domain
 
 domain:
   enabled: false
   providers: []
-  #   - name: vault
+  #   - name: keycloak   # must equal `idp.name`
   issuer:
-    url: https://pinniped-supervisor.ucp.svc.cluster.local/default
+    url: https://pinniped-supervisor.iam.svc.cluster.local/default
+    # Optional: serve this TLS Secret for the issuer host; omit when TLS is terminated in front of the supervisor.
+    # cert:
+    #   name: pinniped-supervisor-tls
 
 # MARK: - IDP
 
 idp:
   enabled: false
+  # OIDCIdentityProvider name; defaults to `<fullname>-oidc-idp`.
+  name: ""
   issuer:
-    url: https://vault.ucp.svc.cluster.local:8200/v1/identity/oidc/provider/default
+    url: https://iam.local/realms/default
+    # CA of the issuer, read from a Secret in the release namespace (alternative to inline `ca`).
+    # caSecret:
+    #   name: pinniped-issuer-ca
+    #   key: ca.crt
     secret:
+      # Name of the client Secret (type secrets.pinniped.dev/oidc-client); defaults to `<fullname>-oidc-credentials`.
+      name: ""
+      # Set to false when the Secret is provided elsewhere (e.g. by an ExternalSecret).
       create: true
       clientID: null
       clientSecret: null
@@ -49,12 +75,16 @@ idp:
 
 # MARK: - Pinniped
 
+# Upstream Pinniped image (ghcr.io/vmware) instead of the Bitnami one; the subchart refuses it otherwise.
+global:
+  security:
+    allowInsecureImages: true
 pinniped:
   install: false
   image:
-    registry: docker.io
-    repository: bitnami/pinniped
-    tag: 0.40.0-debian-12-r2
+    registry: ghcr.io
+    repository: vmware/pinniped/pinniped-server
+    tag: v0.48
     digest: ""
   concierge:
     enabled: true
@@ -113,57 +143,94 @@ pinniped:
       public:
         type: ClusterIP
 
+# MARK: - External Secret
+
+secret:
+  enabled: false
+
+  generators: []
+    # - kind: Password
+    #   name: pinniped-password-generator
+    #   generator:
+    #     passwordSpec:
+    #       length: 42
+    #       digits: 5
+    #       symbols: 5
+    #       symbolCharacters: -_$@
+    #       noUpper: false
+    #       allowRepeat: true
+    # - kind: UUID
+    #   name: pinniped-uuid-generator
+    #   generator:
+    #     uuidSpec: {}
+
+# MARK: - Cert Manager
+
 ca:
-  issuers: null
+  enabled: false
 
-  # MARK: - - Certificate
+  issuers: []
+    # - name: ca-issuer-pinniped
+    #   selfSigned: true
+    #   secret:
+    #     create: false
 
-  certificates:
-    []
-    # - name: supervisor-tls-cert
-    #   dns:
-    #     name: pinniped-supervisor.ucp.svc.cluster.local
-    #     aliases:
-    #       - pinniped-supervisor.ucp.svc.cluster.local
-    #       - pinniped-supervisor.ucp.svc
-    #       - pinniped-supervisor.ucp
-    #       - pinniped-supervisor
-    #   issuerRef:
-    #     name: pinniped-ca-issuer
-    #     kind: Issuer
+# MARK: - Gateway
 
 gateway:
-  gateways: null
+  enabled: false
 
-  # MARK: - Routes
+  gateways: []
+    # - name: pinniped-gateway
+    #   className: envoy
+    #   listeners:
+    #     - name: https
+    #       port: 443
+    #       protocol: HTTPS
+    #       hostname: "*.pinniped.local"
+    #       allowedRoutes:
+    #         namespaces:
+    #           from: Same
+    #       tls:
+    #         mode: Terminate
+    #         certificateRefs:
+    #           - name: pinniped-gw-cert
+    #             issuer: ca-issuer-pinniped
+    #             type: Issuer
 
   routes:
-    []
-    # - name: pinniped
-    #   kind: HTTPRoute
-    #   hostnames:
-    #     - pinniped.local
-    #   rules:
-    #     - matches:
-    #         - path:
-    #             type: PathPrefix
-    #             value: /
-    #       # FIXME: backend service
-    #       backendRefs:
-    #         - name: pinniped
-    #           port: 80
-    #   gateways:
-    #     - name: pinniped-gateway
+    - name: pinniped-http-route
+      kind: HTTPRoute
+      hostnames:
+        - pinniped.local
+      rules:
+        # HTTP -> HTTPS redirect in the same route: the header match is more specific than the
+        # catch-all rule below, so it wins only for plain-HTTP requests (Envoy sets X-Forwarded-Proto).
+        # Remove this rule if the gateway has no HTTP listener.
+        # - matches:
+        #     - headers:
+        #         - name: X-Forwarded-Proto
+        #           value: http
+        #   filters:
+        #     - type: RequestRedirect
+        #       requestRedirect:
+        #         scheme: https
+        #         statusCode: 301
+        - backendRefs:
+            - name: "{{ .Release.Name }}"
+              port: 80
+      listeners:
+        - name: pinniped-gateway
 
-  # MARK: - Policies
-
-  policies:
-    []
-    # - name: tls-upstream-dev
+  policies: []
+    # - name: pinniped-tls
     #   validation:
-    #     hostname: dev.example.com
-    #     wellKnownCACertificates: System
-    #     # caCertificateRefs:
-    #     #   - group: ""
-    #     #     kind: ConfigMap
-    #     #     name: auth-cert
+    #     hostname: "{{ .Release.Name }}.{{ .Release.Namespace }}.svc.cluster.local"
+    #     caCertificateRefs:
+    #       - group: ""
+    #         kind: ConfigMap
+    #         name: kube-root-ca.crt
+    #   targetRefs:
+    #     - group: ""
+    #       kind: Service
+    #       name: "{{ .Release.Name }}"

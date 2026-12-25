@@ -1,0 +1,188 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: pinniped-oidc-client
+  namespace: iam
+spec:
+  interval: 10m0s
+  releaseName: pinniped-oidc-client
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+    - name: keycloak
+      namespace: iam
+  chart:
+    spec:
+      interval: 5m
+      chart: keycloak
+      version: 26.8.2
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    keycloak:
+      enabled: false
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: pinniped-oidc-client
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: "0"
+            target:
+              creationPolicy: Owner
+              template:
+                type: secrets.pinniped.dev/oidc-client
+                metadata:
+                  labels:
+                    operator.keycloak.org/kind: KeycloakOIDCClient
+                data:
+                  clientID: pinniped
+                  clientSecret: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+    clients:
+      - type: KeycloakOIDCClient
+        name: pinniped
+        keycloakRef: keycloak
+        realmRef: ${KEYCLOAK_REALM_NAME}
+        client:
+          enabled: true
+          loginFlows:
+            - STANDARD
+          redirectUris:
+            - https://pinniped.${DOMAIN_NAME}/*
+          auth:
+            method: client-secret
+            secretRef:
+              name: pinniped-oidc-client
+              key: clientSecret
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: pinniped-supervisor
+  namespace: iam
+spec:
+  interval: 10m0s
+  releaseName: pinniped-supervisor
+  timeout: 15m0s
+  dependsOn:
+    - name: ca-issuer
+      namespace: cert-manager
+    - name: trust
+      namespace: cert-manager
+    - name: gateway
+      namespace: kube-system
+    - name: keycloak
+    - name: pinniped-oidc-client
+  chart:
+    spec:
+      interval: 5m
+      chart: pinniped
+      version: 2.4.23
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    # No concierge in this release, so the JWTAuthenticator CRD never exists.
+    auth:
+      enabled: false
+    # The issuer is the external URL: it must match the HTTPRoute host and the Keycloak redirect URI.
+    domain:
+      enabled: true
+      providers:
+        - name: keycloak
+      issuer:
+        url: https://pinniped.${DOMAIN_NAME}/default
+        # Served for the issuer host (SNI), so the gateway can re-encrypt to the supervisor and verify it.
+        cert:
+          name: pinniped-supervisor-tls
+    idp:
+      enabled: true
+      name: keycloak
+      issuer:
+        url: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}
+        # Keycloak is served with `ca-issuer`; the trust bundle must publish it to `iam`.
+        caSecret:
+          name: ca-issuer
+          key: ca.crt
+        secret:
+          # Generated in `iam` by the pinniped-oidc-client release, already in the Pinniped format.
+          name: pinniped-oidc-client
+          create: false
+    pinniped:
+      concierge:
+        enabled: false
+      supervisor:
+        enabled: true
+    # Serving certificate for the issuer host, signed by the existing `ca-issuer`.
+    ca:
+      enabled: true
+      certificates:
+        - name: pinniped-supervisor
+          hook: pre-install,pre-upgrade
+          wait: true
+          dns:
+            name: pinniped.${DOMAIN_NAME}
+            aliases:
+              - pinniped.${DOMAIN_NAME}
+          issuerRef:
+            name: ca-issuer
+            kind: ClusterIssuer
+    gateway:
+      enabled: true
+      routes:
+        - name: pinniped-http-route
+          kind: HTTPRoute
+          hostnames:
+            - pinniped.${DOMAIN_NAME}
+          rules:
+            - matches:
+                - path:
+                    type: PathPrefix
+                    value: /
+              backendRefs:
+                - name: "{{ .Release.Name }}-supervisor"
+                  port: 443
+          listeners:
+            - kind: ListenerSet
+              name: default-gateway-listeners
+              namespace: kube-system
+      # TLS is re-encrypted to the supervisor: Pinniped only serves HTTP on loopback.
+      policies:
+        - name: pinniped-supervisor-tls
+          validation:
+            hostname: pinniped.${DOMAIN_NAME}
+            # Envoy Gateway accepts a Secret here; `ca-issuer` is published to `iam` by the trust bundle.
+            caCertificateRefs:
+              - group: ""
+                kind: Secret
+                name: ca-issuer
+          targetRefs:
+            - group: ""
+              kind: Service
+              name: "{{ .Release.Name }}-supervisor"

@@ -21,11 +21,25 @@ spec:
       containers:
         - name: kubectl
           image: alpine/k8s:1.32.3
+          {{- if .Values.auth.issuer.caSecret }}
+          env:
+            - name: ISSUER_CA
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.issuer.caSecret.name }}
+                  key: {{ .Values.auth.issuer.caSecret.key | default "ca.crt" }}
+          {{- end }}
           command:
             - /bin/bash
             - -c
             - |
               set -e
+
+              {{- if .Values.auth.issuer.caSecret }}
+              CA_B64="$(printf '%s' "${ISSUER_CA}" | base64 | tr -d '\n')"
+              {{- else if .Values.auth.issuer.ca }}
+              CA_B64={{ .Values.auth.issuer.ca | b64enc }}
+              {{- end }}
 
               echo "Waiting for JWTAuthenticator CRD to become available..."
               until kubectl get crd jwtauthenticators.authentication.concierge.pinniped.dev >/dev/null 2>&1; do
@@ -34,19 +48,19 @@ spec:
               done
 
               echo "Creating JWTAuthenticator..."
-              kubectl apply -f - <<'EOF'
+              kubectl apply -f - <<EOF
               apiVersion: authentication.concierge.pinniped.dev/v1alpha1
               kind: JWTAuthenticator
               metadata:
-                name: {{ include "pinniped.fullname" . }}-jwt-auth
+                name: {{ .Values.auth.name }}
                 labels:
-                  {{- include "pinniped.labels" . | nindent 14 }}
+                  {{- include "pinniped.labels" . | nindent 18 }}
               spec:
                 issuer: {{ .Values.auth.issuer.url }}
                 audience: {{ .Values.auth.audience }}
-                {{- if .Values.auth.issuer.ca }}
+                {{- if or .Values.auth.issuer.ca .Values.auth.issuer.caSecret }}
                 tls:
-                  certificateAuthorityData: {{ .Values.auth.issuer.ca | b64enc }}
+                  certificateAuthorityData: ${CA_B64}
                 {{- end }}
               EOF
 

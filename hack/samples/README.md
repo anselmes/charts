@@ -20,11 +20,12 @@ kubectl create namespace ucp
 ## Core Services
 
 ```shell
+kubectl apply -f hack/samples/core/operator.yaml
+
 kubectl apply -f hack/samples/core/envoy.yaml
 kubectl apply -f hack/samples/core/eso.yaml
 kubectl apply -f hack/samples/core/certmanager.yaml
 kubectl apply -f hack/samples/core/trust.yaml
-kubectl apply -f hack/samples/core/operator.yaml
 
 envsubst < hack/samples/core/gateway.yaml | kubectl apply -f -
 ```
@@ -90,15 +91,16 @@ Applications register with Keycloak through `KeycloakOIDCClient` resources, rend
 Keycloak resource, so each `*-keycloak-client` release uses `targetNamespace: iam`. The client secret
 is generated in `iam` and synced into the application's namespace by a ClusterSecretStore:
 
-| Application | Sample                 | Client release          | Secret in the application namespace      |
-| ----------- | ---------------------- | ----------------------- | ---------------------------------------- |
-| Coder       | `harbor/coder.yaml`    | `coder-oidc-client`     | `coder-oidc-credential` in `cicd`        |
-| Gitea       | `harbor/gitea.yaml`    | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`        |
-| MinIO       | `optional/minio.yaml`  | `minio-keycloak-client` | `minio-oidc-client` in `minio`           |
-| MSR         | `harbor/msr.yaml`      | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`          |
-| NetBox      | `ucp/netbox.yaml`      | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`        |
-| Temporal    | `harbor/temporal.yaml` | `temporal-oidc-client`  | `temporal-oidc-credential` in `temporal` |
-| Vault       | `ucp/vault.yaml`       | `vault-keycloak-client` | `vault-oidc-client` in `ucp`             |
+| Application | Sample                   | Client release          | Secret in the application namespace       |
+| ----------- | ------------------------ | ----------------------- | ----------------------------------------- |
+| Coder       | `harbor/coder.yaml`      | `coder-oidc-client`     | `coder-oidc-credential` in `cicd`         |
+| Gitea       | `harbor/gitea.yaml`      | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`         |
+| MinIO       | `optional/minio.yaml`    | `minio-keycloak-client` | `minio-oidc-client` in `minio`            |
+| MSR         | `harbor/msr.yaml`        | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`           |
+| NetBox      | `ucp/netbox.yaml`        | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`         |
+| Pinniped    | `harbor/supervisor.yaml` | `pinniped-oidc-client`  | `pinniped-oidc-client` in `iam` (no sync) |
+| Temporal    | `harbor/temporal.yaml`   | `temporal-oidc-client`  | `temporal-oidc-credential` in `temporal`  |
+| Vault       | `ucp/vault.yaml`         | `vault-keycloak-client` | `vault-oidc-client` in `ucp`              |
 
 `harbor/keycloak.yaml` also creates the `external-secrets-store-iam` store and the read-only
 `oidc-client-reader` RBAC. The Role names each readable Secret, so add the Secret of any new client to
@@ -120,6 +122,7 @@ both happen only when it creates a new realm.
 | Gitea       | `gitea-admins` (only)     | `harbor/gitea.yaml` sets the OAuth source's `adminGroup`. Gitea accepts a single admin group, so, as with MSR, membership of `admins` alone gives no Gitea admin.                                                                     |
 | MSR         | `msr-admins` (only)       | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin.          |
 | NetBox      | `admins`, `netbox-admins` | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for these groups and clears it for everyone else. A token without a `groups` claim loses superuser.               |
+| Pinniped    | none enforced             | `harbor/supervisor.yaml` maps the `email` claim to the username and passes `groups` through. The concierge `rbac` list (`optional/concierge.yaml`) decides what each group may do in the cluster.                                     |
 | Temporal    | none enforced             | `harbor/temporal.yaml` only signs users in to the Web UI, so every realm user has full access. The realm import creates `temporal-admins` for a future JWT setup (see Temporal, Authentication).                                      |
 | Vault       | `admins`, `vault-admins`  | The `admin` role accepts only users with one of these groups and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -method=oidc role=admin`.                |
 
@@ -483,6 +486,50 @@ reconciles the ObjectStore. The `minio` client should report no errors.
 To sign in through Keycloak, add the `policy` claim mapper and the `admins/consoleAdmin` group
 membership described under Identity Services (MinIO policy mapping). The Console login page then offers a
 Keycloak sign-in.
+
+### Pinniped Supervisor
+
+`harbor/supervisor.yaml` installs two releases in `iam`. `pinniped-oidc-client` registers the `pinniped`
+client in Keycloak and generates its secret in the format Pinniped reads (type
+`secrets.pinniped.dev/oidc-client`, keys `clientID` and `clientSecret`). `pinniped-supervisor` runs the
+supervisor and creates a `FederationDomain` with an `OIDCIdentityProvider` that points at the Keycloak
+realm. Users sign in to Keycloak and receive a token whose issuer is the supervisor.
+
+The issuer is `https://pinniped.${DOMAIN_NAME}/default`, which must match the HTTPRoute host and the
+Keycloak redirect URI. Pinniped serves HTTP only on loopback, so the gateway re-encrypts to the
+supervisor: a `ca-issuer` certificate for the issuer host is served by the supervisor, and a
+`BackendTLSPolicy` verifies it against `ca-issuer`. The supervisor also verifies Keycloak with
+`ca-issuer`, so the trust bundle in `core/trust.yaml` must include the `iam` namespace.
+
+```shell
+set -a && source hack/samples/.env && set +a
+
+envsubst < hack/samples/harbor/supervisor.yaml | kubectl apply -f -
+
+kubectl -n iam get federationdomain,oidcidentityprovider
+curl -s https://pinniped.${DOMAIN_NAME}/default/.well-known/openid-configuration
+```
+
+The identity provider requests the `groups` scope, so the realm needs the `groups` client scope (see
+Groups claim).
+
+### Pinniped Concierge
+
+The concierge turns a supervisor token into cluster access. It needs the supervisor, because its
+`JWTAuthenticator` trusts the supervisor issuer, which must equal the `FederationDomain` issuer. The
+impersonation proxy is disabled, so no LoadBalancer Service is created.
+
+The authenticator only identifies users (username is the email, groups come from Keycloak). Grant access
+with the `rbac` list of `optional/concierge.yaml`: an entry creates a RoleBinding in `namespace`, or in
+`default` when it is omitted, and `clusterWide: true` creates a ClusterRoleBinding instead.
+
+```shell
+set -a && source hack/samples/.env && set +a
+
+envsubst < hack/samples/optional/concierge.yaml | kubectl apply -f -
+
+kubectl get jwtauthenticator
+```
 
 ### Other
 
