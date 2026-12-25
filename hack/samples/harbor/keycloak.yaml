@@ -309,12 +309,6 @@ spec:
     # One namespaced SecretStore per consumer, each able to read only the client secrets it needs.
     # Needs the `minio` and `ucp` namespaces to exist before this release installs.
     storeAccess:
-      - name: oidc-client-reader-minio
-        resourceNames:
-          - minio-oidc-client
-        serviceAccount:
-          name: oidc-client-reader
-          namespace: minio
       - name: oidc-client-reader-ucp
         resourceNames:
           - netbox-oidc-client
@@ -330,27 +324,19 @@ spec:
         serviceAccount:
           name: oidc-client-reader
           namespace: cicd
-      - name: oidc-client-reader-temporal
-        resourceNames:
-          - temporal-oidc-client
-        serviceAccount:
-          name: oidc-client-reader
-          namespace: temporal
+      # - name: oidc-client-reader-minio
+      #   resourceNames:
+      #     - minio-oidc-client
+      #   serviceAccount:
+      #     name: oidc-client-reader
+      #     namespace: minio
+      # - name: oidc-client-reader-temporal
+      #   resourceNames:
+      #     - temporal-oidc-client
+      #   serviceAccount:
+      #     name: oidc-client-reader
+      #     namespace: temporal
     secretStores:
-      - kind: SecretStore
-        name: external-secrets-store-iam
-        namespace: minio
-        provider:
-          kubernetes:
-            remoteNamespace: iam
-            server:
-              caProvider:
-                type: ConfigMap
-                name: kube-root-ca.crt
-                key: ca.crt
-            auth:
-              serviceAccount:
-                name: oidc-client-reader
       - kind: SecretStore
         name: external-secrets-store-iam
         namespace: ucp
@@ -379,17 +365,31 @@ spec:
             auth:
               serviceAccount:
                 name: oidc-client-reader
-      - kind: SecretStore
-        name: external-secrets-store-iam
-        namespace: temporal
-        provider:
-          kubernetes:
-            remoteNamespace: iam
-            server:
-              caProvider:
-                type: ConfigMap
-                name: kube-root-ca.crt
-                key: ca.crt
-            auth:
-              serviceAccount:
-                name: oidc-client-reader
+      # - kind: SecretStore
+      #   name: external-secrets-store-iam
+      #   namespace: minio
+      #   provider:
+      #     kubernetes:
+      #       remoteNamespace: iam
+      #       server:
+      #         caProvider:
+      #           type: ConfigMap
+      #           name: kube-root-ca.crt
+      #           key: ca.crt
+      #       auth:
+      #         serviceAccount:
+      #           name: oidc-client-reader
+      # - kind: SecretStore
+      #   name: external-secrets-store-iam
+      #   namespace: temporal
+      #   provider:
+      #     kubernetes:
+      #       remoteNamespace: iam
+      #       server:
+      #         caProvider:
+      #           type: ConfigMap
+      #           name: kube-root-ca.crt
+      #           key: ca.crt
+      #       auth:
+      #         serviceAccount:
+      #           name: oidc-client-reader
