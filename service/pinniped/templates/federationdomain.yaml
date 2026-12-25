@@ -45,8 +45,10 @@ spec:
                   {{- include "pinniped.labels" . | nindent 18 }}
               spec:
                 issuer: {{ .Values.domain.issuer.url }}
+                {{- with .Values.domain.issuer.cert }}
                 tls:
-                  secretName: {{ .Values.domain.issuer.cert.name }}
+                  secretName: {{ .name }}
+                {{- end }}
                 {{- with .Values.domain.providers }}
                 identityProviders:
                   {{- range . }}

@@ -1,21 +1,27 @@
-{{- range $i, $v := .Values.rbac }}
-{{- $namespace := "pinniped-system" }}
+{{- range $v := .Values.rbac }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+{{- if $v.clusterWide }}
+{{- if $v.namespace }}
+{{- fail (printf "rbac %q: set either namespace or clusterWide, not both" $v.name) }}
+{{- end }}
+{{- if ne $v.role.kind "ClusterRole" }}
+{{- fail (printf "rbac %q: clusterWide needs role.kind ClusterRole" $v.name) }}
+{{- end }}
+kind: ClusterRoleBinding
+{{- else }}
 kind: RoleBinding
+{{- end }}
 metadata:
   name: {{ $v.name }}
-  {{- if $v.namespace }}
-  {{- $namespace = $v.namespace }}
-  {{- else if and .Release .Release.Namespace }}
-  {{- $namespace = .Release.Namespace }}
+  {{- if not $v.clusterWide }}
+  namespace: {{ $v.namespace | default "default" }}
   {{- end }}
-  namespace: {{ $namespace }}
   labels:
-    {{- include "pinniped.labels" . | nindent 4 }}
+    {{- include "pinniped.labels" $ | nindent 4 }}
 {{- with $v.subjects }}
 subjects:
-  {{- range $j, $subject := . }}
+  {{- range $subject := . }}
   - kind: {{ $subject.kind }}
     name: {{ $subject.name }}
     apiGroup: {{ $subject.apiGroup | default "rbac.authorization.k8s.io" }}
@@ -36,9 +42,9 @@ metadata:
   labels:
     {{- include "pinniped.labels" . | nindent 4 }}
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook: post-install,post-upgrade
     helm.sh/hook-weight: "-5"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -47,9 +53,9 @@ metadata:
   labels:
     {{- include "pinniped.labels" . | nindent 4 }}
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook: post-install,post-upgrade
     helm.sh/hook-weight: "-5"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 rules:
   - apiGroups:
       - apiextensions.k8s.io
@@ -96,9 +102,9 @@ metadata:
   labels:
     {{- include "pinniped.labels" . | nindent 4 }}
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook: post-install,post-upgrade
     helm.sh/hook-weight: "-5"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
     name: {{ include "pinniped.fullname" . }}-crd-waiter
