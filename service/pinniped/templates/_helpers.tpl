@@ -50,3 +50,17 @@ Selector labels
 app.kubernetes.io/name: {{ include "pinniped.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
+
+{{/*
+Name of the OIDCIdentityProvider; the FederationDomain refers to it through `domain.providers[].name`.
+*/}}
+{{- define "pinniped.idp.name" -}}
+{{- .Values.idp.name | default (printf "%s-oidc-idp" (include "pinniped.fullname" .)) -}}
+{{- end }}
+
+{{/*
+Name of the OIDC client Secret read by the OIDCIdentityProvider.
+*/}}
+{{- define "pinniped.idp.secretName" -}}
+{{- .Values.idp.issuer.secret.name | default (printf "%s-oidc-credentials" (include "pinniped.fullname" .)) -}}
+{{- end }}

@@ -22,11 +22,25 @@ spec:
       containers:
         - name: kubectl
           image: alpine/k8s:1.32.3
+          {{- if .Values.idp.issuer.caSecret }}
+          env:
+            - name: ISSUER_CA
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.idp.issuer.caSecret.name }}
+                  key: {{ .Values.idp.issuer.caSecret.key | default "ca.crt" }}
+          {{- end }}
           command:
             - /bin/bash
             - -c
             - |
               set -e
+
+              {{- if .Values.idp.issuer.caSecret }}
+              CA_B64="$(printf '%s' "${ISSUER_CA}" | base64 | tr -d '\n')"
+              {{- else if .Values.idp.issuer.ca }}
+              CA_B64={{ .Values.idp.issuer.ca | b64enc }}
+              {{- end }}
 
               echo "Waiting for OIDCIdentityProvider CRD to become available..."
               until kubectl get crd oidcidentityproviders.idp.supervisor.pinniped.dev >/dev/null 2>&1; do
@@ -35,28 +49,28 @@ spec:
               done
 
               echo "Creating OIDCIdentityProvider..."
-              kubectl apply -f - <<'EOF'
+              kubectl apply -f - <<EOF
               apiVersion: idp.supervisor.pinniped.dev/v1alpha1
               kind: OIDCIdentityProvider
               metadata:
-                name: {{ include "pinniped.fullname" . }}-oidc-idp
+                name: {{ include "pinniped.idp.name" . }}
                 namespace: {{ .Release.Namespace }}
                 labels:
-                  {{- include "pinniped.labels" . | nindent 14 }}
+                  {{- include "pinniped.labels" . | nindent 18 }}
               spec:
                 issuer: {{ .Values.idp.issuer.url }}
-                {{- if .Values.idp.issuer.ca }}
+                {{- if or .Values.idp.issuer.ca .Values.idp.issuer.caSecret }}
                 tls:
-                  certificateAuthorityData: {{ .Values.idp.issuer.ca | b64enc }}
+                  certificateAuthorityData: ${CA_B64}
                 {{- end }}
                 authorizationConfig:
-                  additionalScopes: [offline_access, groups, email]
+                  additionalScopes: [openid, offline_access, groups, email]
                   allowPasswordGrant: false
                 claims:
                   username: email
                   groups: groups
                 client:
-                  secretName: {{ include "pinniped.fullname" . }}-oidc-credentials
+                  secretName: {{ include "pinniped.idp.secretName" . }}
               EOF
 
               echo "OIDCIdentityProvider created successfully!"
