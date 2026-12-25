@@ -1,0 +1,74 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sandbox
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: pinniped-concierge
+  namespace: iam
+spec:
+  interval: 10m0s
+  releaseName: pinniped-concierge
+  timeout: 15m0s
+  dependsOn:
+    - name: pinniped-supervisor
+  chart:
+    spec:
+      interval: 5m
+      chart: pinniped
+      version: 2.4.23
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    # The authenticator only identifies users (username = email, groups from Keycloak); grant access here.
+    # RoleBindings go in `namespace`, or `default` when omitted; `clusterWide: true` makes a ClusterRoleBinding.
+    rbac:
+      - name: developer-can-view-sandbox
+        namespace: sandbox
+        role:
+          kind: ClusterRole
+          name: view
+        subjects:
+          - kind: Group
+            name: devs
+      - name: administrator-can-edit-sandbox
+        namespace: sandbox
+        role:
+          kind: ClusterRole
+          name: edit
+        subjects:
+          - kind: Group
+            name: admins
+      - name: administrator-can-view
+        clusterWide: true
+        role:
+          kind: ClusterRole
+          name: view
+        subjects:
+          - kind: Group
+            name: admins
+    auth:
+      issuer:
+        # Must equal the FederationDomain issuer of the supervisor (the token's `iss` claim).
+        url: https://pinniped.${DOMAIN_NAME}/default
+        # The issuer is served by the gateway with `ca-issuer`, published to `iam` by the trust bundle.
+        caSecret:
+          name: ca-issuer
+          key: ca.crt
+    pinniped:
+      concierge:
+        credentialIssuerConfig: |
+          impersonationProxy:
+            mode: disabled
