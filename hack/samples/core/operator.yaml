@@ -13,9 +13,9 @@ spec:
   interval: 10m0s
   releaseName: operator
   timeout: 15m0s
-  dependsOn:
-    - name: cert-manager
-      namespace: cert-manager
+  # dependsOn:
+  #   - name: cert-manager
+  #     namespace: cert-manager
   chart:
     spec:
       interval: 5m
@@ -37,19 +37,19 @@ spec:
       enabled: true
       watchAllNamespaces: true
       disableTelemetry: true
-    mysql:
-      enabled: true
-      watchAllNamespaces: true
-      disableTelemetry: true
-    mongo:
-      enabled: true
-      disableTelemetry: true
-      watchAllNamespaces: true
-    redis:
-      enabled: true
-      redisOperator:
-        webhook: true
-      certmanager:
-        enabled: true
-      service:
-        namespace: operators
+    # mysql:
+    #   enabled: true
+    #   watchAllNamespaces: true
+    #   disableTelemetry: true
+    # mongo:
+    #   enabled: true
+    #   disableTelemetry: true
+    #   watchAllNamespaces: true
+    # redis:
+    #   enabled: true
+    #   redisOperator:
+    #     webhook: true
+    #   certmanager:
+    #     enabled: true
+    #   service:
+    #     namespace: operators

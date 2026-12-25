@@ -50,6 +50,7 @@ spec:
                 operator: In
                 values:
                   - cicd
+                  - iam
                   - minio
                   - sre
                   - temporal

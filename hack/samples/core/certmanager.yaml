@@ -116,6 +116,7 @@ spec:
     issuers:
       - name: ca-issuer-self-signed
         selfSigned: true
+        clustered: true
         wait: true
         secret:
           create: false
@@ -127,22 +128,22 @@ spec:
         secret:
           name: ca-issuer-tls
           create: false
-    certificates:
-      - name: ca-issuer
-        duration: 87600h
-        renewal: 8760h
-        isCA: true
-        wait: true
-        subject:
-          organizations:
-            - mockingbird
-        dns:
-          name: ca-issuer
-          aliases: []
-          addresses: []
-          usages:
-            - cert sign
-            - crl sign
-        issuerRef:
-          name: ca-issuer-self-signed
-          kind: Issuer
+    # certificates:
+    #   - name: ca-issuer
+    #     duration: 87600h
+    #     renewal: 8760h
+    #     isCA: true
+    #     wait: true
+    #     subject:
+    #       organizations:
+    #         - mockingbird
+    #     dns:
+    #       name: ca-issuer
+    #       aliases: []
+    #       addresses: []
+    #       usages:
+    #         - cert sign
+    #         - crl sign
+    #     issuerRef:
+    #       name: ca-issuer-self-signed
+    #       kind: Issuer
