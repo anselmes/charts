@@ -87,6 +87,8 @@ spec:
       namespace: sre
     - name: vault-oidc-client
       namespace: iam
+    - name: external-secrets-store-iam
+      namespace: iam
   chart:
     spec:
       interval: 5m
@@ -145,6 +147,8 @@ spec:
   dependsOn:
     - name: cert-manager
       namespace: cert-manager
+    - name: trust
+      namespace: cert-manager
     - name: gateway
       namespace: kube-system
     - name: operator
@@ -177,9 +181,8 @@ spec:
           enabled: false
       server:
         image:
-          registry: ghcr.io
-          repository: labsonline/openbao-hsm-ubi-nethsm
-          pullPolicy: Always
+          registry: quay.io
+          repository: openbao/openbao
         extraEnvironmentVars:
           PGSSLMODE: require
           PGSSLROOTCERT: /etc/ssl/certs/pg-ca.crt
@@ -226,9 +229,15 @@ spec:
               items:
                 - key: ca.crt
                   path: ca.crt
-          - name: p11nethsm
-            configMap:
-              name: p11nethsm
+          # CN=vault client certificate for the Cosmian KMS (see hack/samples/README.md).
+          - name: cosmian-client
+            secret:
+              secretName: cosmian-client-vault
+              items:
+                - key: tls.crt
+                  path: tls.crt
+                - key: tls.key
+                  path: tls.key
         volumeMounts:
           - name: pg-ca-cert
             mountPath: /etc/ssl/certs/pg-ca.crt
@@ -246,16 +255,19 @@ spec:
             mountPath: /etc/ssl/certs/ca-issuer.crt
             subPath: ca.crt
             readOnly: true
-          - name: p11nethsm
-            mountPath: /etc/nitrokey/p11nethsm.conf
-            subPath: p11nethsm.conf
+          - name: cosmian-client
+            mountPath: /etc/ssl/certs/cosmian-client.crt
+            subPath: tls.crt
+            readOnly: true
+          - name: cosmian-client
+            mountPath: /etc/ssl/private/cosmian-client.key
+            subPath: tls.key
             readOnly: true
         standalone:
           config: |
             ui = true
 
             api_addr = "https://vault.${DOMAIN_NAME}"
-            plugin_directory = "/usr/local/lib/openbao/plugins"
 
             storage "postgresql" {}
 
@@ -425,29 +437,30 @@ spec:
               }
             }
 
-            seal "pkcs11" {
-              lib       = "/usr/lib/nitrokey/libnethsm_pkcs11.so"
-              slot      = "0"
-              key_label = "bao-root-rsa"
-              pin       = "${NETHSM_OPERATOR_PASSPHRASE}"
+            # Auto-unseal through Cosmian KMS over KMIP with mutual TLS. kms_key_id is the UID of an
+            # active AES-256 KMS key on which the client certificate's user (CN=vault) may Encrypt
+            # and Decrypt. The KMS certificate chains to the same root CA as ca-issuer. OpenBao needs
+            # the KMS at every start and exits when it is unreachable. See hack/samples/README.md.
+            seal "kmip" {
+              endpoint    = "${KMS_ADDRESS}"
+              kms_key_id  = "${KMS_KEY_ID}"
+              client_cert = "/etc/ssl/certs/cosmian-client.crt"
+              client_key  = "/etc/ssl/private/cosmian-client.key"
+              ca_cert     = "/etc/ssl/certs/ca-issuer.crt"
+              # A name on the KMS certificate, so that KMS_ADDRESS may be an IP address.
+              server_name = "cosmian"
+              encrypt_alg = "AES_GCM"
             }
 
-            # Alternative to the pkcs11 seal above: auto-unseal through Cosmian KMS over KMIP,
-            # whose stored keys are wrapped by an HSM key-encryption key. Use one seal only.
-            # The seal key is an ordinary AES-256 KMS key (not one inside the HSM), created
-            # and activated beforehand; kms_key_id is its UID. The client certificate, key and
-            # CA must be mounted (for example from a Secret) at the paths below, and the
-            # certificate's user needs rights on the key. OpenBao needs the KMS reachable at
-            # every start: it exits when the endpoint is down. See hack/samples/README.md.
-            #seal "kmip" {
-            #  endpoint    = "cosmian-kms.cosmian.svc:5696"
-            #  kms_key_id  = "<uid of the AES-256 seal key>"
-            #  client_cert = "/etc/ssl/certs/cosmian-client.crt"
-            #  client_key  = "/etc/ssl/private/cosmian-client.key"
-            #  ca_cert     = "/etc/ssl/certs/cosmian-ca.crt"
-            #  server_name = "cosmian-kms.cosmian.svc"
-            #  encrypt_alg = "AES_GCM"
-            #}
+            # Alternative: unseal directly with a NetHSM over PKCS#11. Use one seal only. It also needs
+            # the image ghcr.io/labsonline/openbao-hsm-ubi-nethsm and the p11nethsm ConfigMap mounted
+            # at /etc/nitrokey/p11nethsm.conf.
+            # seal "pkcs11" {
+            #   lib       = "/usr/lib/nitrokey/libnethsm_pkcs11.so"
+            #   slot      = "0"
+            #   key_label = "bao-root-rsa"
+            #   pin       = "${NETHSM_OPERATOR_PASSPHRASE}"
+            # }
 
             # Example configuration for enabling Prometheus metrics in your config.
             #telemetry {
