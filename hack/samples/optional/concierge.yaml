@@ -50,7 +50,7 @@ spec:
           name: edit
         subjects:
           - kind: Group
-            name: admins
+            name: pinniped-admins
       - name: administrator-can-view
         clusterWide: true
         role:
@@ -58,7 +58,7 @@ spec:
           name: view
         subjects:
           - kind: Group
-            name: admins
+            name: pinniped-admins
     auth:
       issuer:
         # Must equal the FederationDomain issuer of the supervisor (the token's `iss` claim).
