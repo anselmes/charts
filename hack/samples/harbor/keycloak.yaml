@@ -77,6 +77,8 @@ spec:
           id: ${KEYCLOAK_REALM_NAME}
           realm: ${KEYCLOAK_REALM_NAME}
           displayName: ${KEYCLOAK_REALM_DISPLAY_NAME}
+          # The login page is public (see the `keycloak-public` route).
+          bruteForceProtected: true
           attributes:
             # Supplying clientScopes would otherwise skip Keycloak's built-in scopes
             # (profile, email, roles, web-origins, acr, basic).
@@ -152,7 +154,6 @@ spec:
                 - name: coder-admins
                 - name: gitea-admins
                 - name: msr-admins
-                - name: netbird-admins
                 - name: netbox-admins
                 - name: sonar-administrators
                 - name: temporal-admins
@@ -161,6 +162,11 @@ spec:
                   attributes:
                     policy:
                       - consoleAdmin
+                # Manages this realm. The role sits here, not on `admins`, so sibling groups do not inherit it.
+                - name: keycloak-admins
+                  clientRoles:
+                    realm-management:
+                      - realm-admin
             # MinIO reads policy names from the `policy` claim (see optional/minio.yaml). The
             # claim comes from the `policy` group attribute, whose values are the built-in MinIO
             # policy names. Names are case-sensitive. Every member of `users` or a subgroup is
@@ -182,7 +188,9 @@ spec:
     keycloak:
       enabled: true
       replicas: 1
-      hostname: https://iam.${DOMAIN_NAME}
+      # Empty: taken from each request, so `iam.${DOMAIN_NAME}` and `iam.${PUBLIC_DOMAIN_NAME}` each get
+      # their own issuer. Both routes below overwrite `X-Forwarded-Host`.
+      hostname: ""
       bootstrapAdmin:
         user:
           secret: keycloak-admin-password
@@ -268,13 +276,53 @@ spec:
           hostnames:
             - iam.${DOMAIN_NAME}
           rules:
-            - backendRefs:
+            - filters:
+                - type: RequestHeaderModifier
+                  requestHeaderModifier:
+                    set:
+                      - name: X-Forwarded-Host
+                        value: iam.${DOMAIN_NAME}
+              backendRefs:
                 - name: keycloak-service
                   port: 8080
           listeners:
             - name: default-gateway-listeners
               kind: ListenerSet
               namespace: kube-system
+        # Login only, through the Cloudflare tunnel: no admin console and no `master` realm.
+        # - name: keycloak-public
+        #   kind: HTTPRoute
+        #   hostnames:
+        #     - iam.${PUBLIC_DOMAIN_NAME}
+        #   rules:
+        #     - matches:
+        #         - path:
+        #             type: PathPrefix
+        #             value: /realms/${KEYCLOAK_REALM_NAME}/.well-known
+        #         - path:
+        #             type: PathPrefix
+        #             value: /realms/${KEYCLOAK_REALM_NAME}/protocol/openid-connect
+        #         - path:
+        #             type: PathPrefix
+        #             value: /realms/${KEYCLOAK_REALM_NAME}/login-actions
+        #         - path:
+        #             type: PathPrefix
+        #             value: /resources
+        #       filters:
+        #         - type: RequestHeaderModifier
+        #           requestHeaderModifier:
+        #             set:
+        #               - name: X-Forwarded-Host
+        #                 value: iam.${PUBLIC_DOMAIN_NAME}
+        #               - name: X-Forwarded-Proto
+        #                 value: https
+        #       backendRefs:
+        #         - name: keycloak-service
+        #           port: 8080
+        #   listeners:
+        #     - name: public-gateway-listeners
+        #       kind: ListenerSet
+        #       namespace: cloudflare-system
 ---
 # Read-only access to the OIDC client secrets generated in `iam`: one namespaced SecretStore per consumer
 # namespace (minio, ucp), each limited to its own client secrets.
