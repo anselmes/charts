@@ -59,6 +59,8 @@ realms: []
 keycloak:
   enabled: true
   replicas: 1
+  # Leave empty to resolve the hostname from each request (`strict: false`). The proxy in front must
+  # then overwrite `X-Forwarded-Host`, or clients can forge the URLs Keycloak generates.
   hostname: keycloak.local
 
   http:

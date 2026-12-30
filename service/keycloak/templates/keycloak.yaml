@@ -43,7 +43,11 @@ spec:
     {{- end }}
   {{- end }}
   hostname:
-    hostname: {{ .Values.keycloak.hostname }}
+    {{- with .Values.keycloak.hostname }}
+    hostname: {{ . }}
+    {{- else }}
+    strict: false
+    {{- end }}
   {{- with .Values.keycloak.proxy }}
   proxy:
     headers: {{ .headers }}
