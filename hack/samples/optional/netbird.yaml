@@ -215,7 +215,7 @@ metadata:
 #                     id: keycloak
 #                     name: Keycloak
 #                     config:
-#                       issuer: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}
+#                       issuer: https://iam.${PUBLIC_DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}
 #                       clientID: netbird
 #                       clientSecret: "{{ .KEYCLOAK_CLIENT_SECRET }}"
 #                       redirectURI: https://vpn.${PUBLIC_DOMAIN_NAME}/oauth2/callback
