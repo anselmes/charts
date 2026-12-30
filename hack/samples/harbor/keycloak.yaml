@@ -145,6 +145,9 @@ spec:
           defaultDefaultClientScopes:
             - groups
             - saml
+          roles:
+            realm:
+              - name: admins
           groups:
             # MinIO takes its policy from the `policy` group attribute, and subgroups inherit a
             # parent's attributes, so the attribute sits on `consoleAdmin`, not on `admins`:
@@ -165,6 +168,8 @@ spec:
                       - consoleAdmin
                 # Manages this realm. The role sits here, not on `admins`, so sibling groups do not inherit it.
                 - name: keycloak-admins
+                  realmRoles:
+                    - admins
                   clientRoles:
                     realm-management:
                       - realm-admin
@@ -392,6 +397,12 @@ spec:
       #   serviceAccount:
       #     name: oidc-client-reader
       #     namespace: netbird-system
+      # - name: oidc-client-reader-kms
+      #   resourceNames:
+      #     - kms-oidc-client
+      #   serviceAccount:
+      #     name: oidc-client-reader
+      #     namespace: kms-system
     secretStores:
       - kind: SecretStore
         name: external-secrets-store-iam
@@ -452,6 +463,20 @@ spec:
       # - kind: SecretStore
       #   name: external-secrets-store-iam
       #   namespace: netbird-system
+      #   provider:
+      #     kubernetes:
+      #       remoteNamespace: iam
+      #       server:
+      #         caProvider:
+      #           type: ConfigMap
+      #           name: kube-root-ca.crt
+      #           key: ca.crt
+      #       auth:
+      #         serviceAccount:
+      #           name: oidc-client-reader
+      # - kind: SecretStore
+      #   name: external-secrets-store-iam
+      #   namespace: kms-system
       #   provider:
       #     kubernetes:
       #       remoteNamespace: iam
