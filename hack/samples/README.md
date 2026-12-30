@@ -111,15 +111,17 @@ Applications register with Keycloak through `KeycloakOIDCClient` resources, rend
 Keycloak resource, so each `*-keycloak-client` release uses `targetNamespace: iam`. The client secret
 is generated in `iam` and synced into the application's namespace by a ClusterSecretStore:
 
-| Application | Sample                   | Client release          | Secret in the application namespace       |
-| ----------- | ------------------------ | ----------------------- | ----------------------------------------- |
-| Coder       | `harbor/coder.yaml`      | `coder-oidc-client`     | `coder-oidc-credential` in `cicd`         |
-| Gitea       | `harbor/gitea.yaml`      | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`         |
-| MinIO       | `optional/minio.yaml`    | `minio-keycloak-client` | `minio-oidc-client` in `minio`            |
-| MSR         | `harbor/msr.yaml`        | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`           |
-| NetBox      | `ucp/netbox.yaml`        | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`         |
-| Temporal    | `harbor/temporal.yaml`   | `temporal-oidc-client`  | `temporal-oidc-credential` in `temporal`  |
-| Vault       | `ucp/vault.yaml`         | `vault-keycloak-client` | `vault-oidc-client` in `ucp`              |
+| Application | Sample                   | Client release          | Secret in the application namespace           |
+| ----------- | ------------------------ | ----------------------- | --------------------------------------------- |
+| Coder       | `harbor/coder.yaml`      | `coder-oidc-client`     | `coder-oidc-credential` in `cicd`             |
+| Gitea       | `harbor/gitea.yaml`      | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`             |
+| MinIO       | `optional/minio.yaml`    | `minio-keycloak-client` | `minio-oidc-client` in `minio`                |
+| MSR         | `harbor/msr.yaml`        | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`               |
+| NetBird     | `optional/netbird.yaml`  | `netbird-oidc-client`   | `netbird-oidc-credential` in `netbird-system` |
+| NetBox      | `ucp/netbox.yaml`        | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`             |
+| Pinniped    | `harbor/supervisor.yaml` | `pinniped-oidc-client`  | `pinniped-oidc-client` in `iam` (no sync)     |
+| Temporal    | `harbor/temporal.yaml`   | `temporal-oidc-client`  | `temporal-oidc-credential` in `temporal`      |
+| Vault       | `ucp/vault.yaml`         | `vault-keycloak-client` | `vault-oidc-client` in `ucp`                  |
 
 `harbor/keycloak.yaml` also creates the `external-secrets-store-iam` store and the read-only
 `oidc-client-reader` RBAC. The Role names each readable Secret, so add the Secret of any new client to
@@ -531,7 +533,8 @@ tunnel. Its releases all use the `netbird` chart, except for the OIDC client:
 | `netbird.${PUBLIC_DOMAIN_NAME}` | Dashboard                               |
 | `vpn.${PUBLIC_DOMAIN_NAME}`     | API, embedded IdP, Signal and Relay     |
 
-NetBird signs users in with its embedded IdP, which offers Keycloak as a connector. The local account
+NetBird signs users in with its embedded IdP, which offers Keycloak as a connector at
+`iam.${PUBLIC_DOMAIN_NAME}` (see Keycloak, Public login). The local account
 `admin@${PUBLIC_DOMAIN_NAME}` works when Keycloak is unavailable:
 
 ```shell
