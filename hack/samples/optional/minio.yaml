@@ -235,6 +235,7 @@ spec:
               #   path: /tmp/kes/keys
               vault:
                 endpoint: https://vault.ucp.svc.cluster.local:8200
+                namespace: mockingbird
                 engine: secret
                 version: v2
                 prefix: minio/kes
