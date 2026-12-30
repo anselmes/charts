@@ -152,6 +152,7 @@ spec:
                 - name: coder-admins
                 - name: gitea-admins
                 - name: msr-admins
+                - name: netbird-admins
                 - name: netbox-admins
                 - name: sonar-administrators
                 - name: temporal-admins
@@ -330,12 +331,24 @@ spec:
         serviceAccount:
           name: oidc-client-reader
           namespace: cicd
-      - name: oidc-client-reader-temporal
-        resourceNames:
-          - temporal-oidc-client
-        serviceAccount:
-          name: oidc-client-reader
-          namespace: temporal
+      # - name: oidc-client-reader-minio
+      #   resourceNames:
+      #     - minio-oidc-client
+      #   serviceAccount:
+      #     name: oidc-client-reader
+      #     namespace: minio
+      # - name: oidc-client-reader-temporal
+      #   resourceNames:
+      #     - temporal-oidc-client
+      #   serviceAccount:
+      #     name: oidc-client-reader
+      #     namespace: temporal
+      # - name: oidc-client-reader-netbird
+      #   resourceNames:
+      #     - netbird-oidc-client
+      #   serviceAccount:
+      #     name: oidc-client-reader
+      #     namespace: netbird-system
     secretStores:
       - kind: SecretStore
         name: external-secrets-store-iam
@@ -379,17 +392,45 @@ spec:
             auth:
               serviceAccount:
                 name: oidc-client-reader
-      - kind: SecretStore
-        name: external-secrets-store-iam
-        namespace: temporal
-        provider:
-          kubernetes:
-            remoteNamespace: iam
-            server:
-              caProvider:
-                type: ConfigMap
-                name: kube-root-ca.crt
-                key: ca.crt
-            auth:
-              serviceAccount:
-                name: oidc-client-reader
+      # - kind: SecretStore
+      #   name: external-secrets-store-iam
+      #   namespace: minio
+      #   provider:
+      #     kubernetes:
+      #       remoteNamespace: iam
+      #       server:
+      #         caProvider:
+      #           type: ConfigMap
+      #           name: kube-root-ca.crt
+      #           key: ca.crt
+      #       auth:
+      #         serviceAccount:
+      #           name: oidc-client-reader
+      # - kind: SecretStore
+      #   name: external-secrets-store-iam
+      #   namespace: temporal
+      #   provider:
+      #     kubernetes:
+      #       remoteNamespace: iam
+      #       server:
+      #         caProvider:
+      #           type: ConfigMap
+      #           name: kube-root-ca.crt
+      #           key: ca.crt
+      #       auth:
+      #         serviceAccount:
+      #           name: oidc-client-reader
+      # - kind: SecretStore
+      #   name: external-secrets-store-iam
+      #   namespace: netbird-system
+      #   provider:
+      #     kubernetes:
+      #       remoteNamespace: iam
+      #       server:
+      #         caProvider:
+      #           type: ConfigMap
+      #           name: kube-root-ca.crt
+      #           key: ca.crt
+      #       auth:
+      #         serviceAccount:
+      #           name: oidc-client-reader
