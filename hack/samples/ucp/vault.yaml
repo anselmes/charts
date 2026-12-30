@@ -321,11 +321,28 @@ spec:
               }
             }
 
+            # Applications live in the `mockingbird` namespace: its requests carry the `mockingbird/` path
+            # prefix. The `admin` user and its policy stay in the root namespace, to manage namespaces.
+            initialize "namespace" {
+              request "mockingbird" {
+                operation = "update"
+                path      = "sys/namespaces/mockingbird"
+              }
+              # Policies are per namespace: the OIDC `admin` role below needs its own.
+              request "superuser-policy" {
+                operation = "update"
+                path      = "mockingbird/sys/policies/acl/superuser"
+                data = {
+                  policy = "path \"*\" { capabilities = [\"create\",\"read\",\"update\",\"delete\",\"list\",\"sudo\"] }"
+                }
+              }
+            }
+
             # KV v2 mount used by External Secrets
             initialize "kv" {
               request "mount" {
                 operation = "update"
-                path      = "sys/mounts/secret"
+                path      = "mockingbird/sys/mounts/secret"
                 data = {
                   type    = "kv"
                   options = { version = "2" }
@@ -337,28 +354,28 @@ spec:
             initialize "eso" {
               request "auth" {
                 operation = "update"
-                path      = "sys/auth/kubernetes"
+                path      = "mockingbird/sys/auth/kubernetes"
                 data = {
                   type = "kubernetes"
                 }
               }
               request "config" {
                 operation = "update"
-                path      = "auth/kubernetes/config"
+                path      = "mockingbird/auth/kubernetes/config"
                 data = {
                   kubernetes_host = "https://kubernetes.default.svc"
                 }
               }
               request "policy" {
                 operation = "update"
-                path      = "sys/policies/acl/external-secrets"
+                path      = "mockingbird/sys/policies/acl/external-secrets"
                 data = {
                   policy = "path \"secret/data/*\" { capabilities = [\"create\",\"read\",\"update\",\"patch\"] }\npath \"secret/metadata/*\" { capabilities = [\"read\",\"list\",\"delete\"] }"
                 }
               }
               request "role" {
                 operation = "update"
-                path      = "auth/kubernetes/role/external-secrets"
+                path      = "mockingbird/auth/kubernetes/role/external-secrets"
                 data = {
                   bound_service_account_names      = ["external-secrets-operator-eso"]
                   bound_service_account_namespaces = ["operators"]
@@ -374,14 +391,14 @@ spec:
             initialize "oidc" {
               request "auth" {
                 operation = "update"
-                path      = "sys/auth/oidc"
+                path      = "mockingbird/sys/auth/oidc"
                 data = {
                   type = "oidc"
                 }
               }
               request "config" {
                 operation = "update"
-                path      = "auth/oidc/config"
+                path      = "mockingbird/auth/oidc/config"
                 data = {
                   oidc_discovery_url = "https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}"
                   oidc_client_id     = "vault"
@@ -402,7 +419,7 @@ spec:
               # Any realm user may sign in, but only gets the `default` policy.
               request "role-default" {
                 operation = "update"
-                path      = "auth/oidc/role/default"
+                path      = "mockingbird/auth/oidc/role/default"
                 data = {
                   user_claim            = "preferred_username"
                   oidc_scopes           = ["openid", "profile", "email"]
@@ -414,18 +431,17 @@ spec:
                   ttl                   = "1h"
                 }
               }
-              # Group mapping: members of the Keycloak groups `admins` (parent) or `vault-admins`
-              # get `superuser`.
+              # Group mapping: members of the Keycloak group `vault-admins` get `superuser`.
               # Sign in with role=admin. Needs a `groups` claim from Keycloak (see the README).
               request "role-admin" {
                 operation = "update"
-                path      = "auth/oidc/role/admin"
+                path      = "mockingbird/auth/oidc/role/admin"
                 data = {
                   user_claim            = "preferred_username"
                   groups_claim          = "groups"
                   oidc_scopes           = ["openid", "profile", "email"]
                   bound_claims          = {
-                    groups = ["admins", "vault-admins"]
+                    groups = ["vault-admins"]
                   }
                   allowed_redirect_uris = [
                     "https://vault.${DOMAIN_NAME}/ui/vault/auth/oidc/oidc/callback",
@@ -570,6 +586,7 @@ spec:
         provider:
           vault:
             server: https://vault.ucp.svc.cluster.local:8200
+            namespace: mockingbird
             path: secret
             version: v2
             caProvider:

@@ -163,14 +163,14 @@ spec:
             value: Sign in with Keycloak
           - name: CODER_OIDC_USERNAME_FIELD
             value: preferred_username
-          # Members of the Keycloak groups `admins` and `coder-admins` (bare names via the `groups` scope; the
+          # Members of the Keycloak group `coder-admins` (bare names via the `groups` scope; the
           # claim lists only groups a user is a direct member of, not parents)
           # become Coder owners. Role sync is a Coder Premium/Enterprise feature; without a licence the
           # settings are ignored and the first user to sign in becomes the owner.
           - name: CODER_OIDC_USER_ROLE_FIELD
             value: groups
           - name: CODER_OIDC_USER_ROLE_MAPPING
-            value: '{"admins":["owner"],"coder-admins":["owner"]}'
+            value: '{"coder-admins":["owner"]}'
     secret:
       enabled: true
       externalSecrets:
