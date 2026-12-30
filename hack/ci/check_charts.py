@@ -43,7 +43,7 @@ from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLES_DIR = REPO_ROOT / "hack" / "samples"
-SAMPLES_ENV = SAMPLES_DIR / "example.env"
+SAMPLES_ENV = SAMPLES_DIR / ".example.env"
 CI_ENV = Path(__file__).resolve().parent / "samples.env"
 SUBSTITUTION = re.compile(r"(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 EXCLUDED_DIRS = frozenset({".git", "upstream", "charts"})
