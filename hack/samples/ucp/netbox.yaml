@@ -137,7 +137,7 @@ spec:
               - email
               - groups
             # NetBox's default pipeline plus a last step that grants or revokes superuser
-            # from the `admins` or `netbox-admins` Keycloak groups (netbox-sso ConfigMap below).
+            # from the `netbox-admins` Keycloak group (netbox-sso ConfigMap below).
             # Setting this replaces the whole default pipeline: check it against your NetBox
             # version (`settings.SOCIAL_AUTH_PIPELINE`) when upgrading.
             SOCIAL_AUTH_PIPELINE:
@@ -186,7 +186,7 @@ spec:
         port: 6379
       # superuserGroups/staffGroups are not set: they only apply to header-based
       # RemoteUserBackend auth, not to social-auth (OIDC) logins. The `netbox_sso` pipeline
-      # step above maps the `admins` and `netbox-admins` groups instead.
+      # step above maps the `netbox-admins` group instead.
       remoteAuth:
         enabled: true
         backends:
@@ -228,7 +228,7 @@ spec:
           data:
             netbox_sso.py: |
               """Maps the Keycloak `groups` claim to NetBox superuser on every OIDC login."""
-              ADMIN_GROUPS = {"admins", "netbox-admins"}
+              ADMIN_GROUPS = {"netbox-admins"}
 
 
               def set_admin_from_groups(backend, user, response, *args, **kwargs):
