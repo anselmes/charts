@@ -137,15 +137,15 @@ Group Membership mapper with token claim name `groups` and full group path off, 
 access token and userinfo) and makes it a realm default scope. The import creates the groups too, and
 both happen only when it creates a new realm.
 
-| Application | Admin groups              | How the application uses the claim                                                                                                                                                                                                    |
-| ----------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Coder       | `admins`, `coder-admins`  | `harbor/coder.yaml` maps both groups to the `owner` role (`CODER_OIDC_USER_ROLE_MAPPING`). Role sync is a Coder Premium/Enterprise feature; without a licence the mapping is ignored and the first user to sign in becomes the owner. |
-| Gitea       | `gitea-admins` (only)     | `harbor/gitea.yaml` sets the OAuth source's `adminGroup`. Gitea accepts a single admin group, so, as with MSR, membership of `admins` alone gives no Gitea admin.                                                                     |
-| MSR         | `msr-admins` (only)       | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin.          |
-| NetBox      | `admins`, `netbox-admins` | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for these groups and clears it for everyone else. A token without a `groups` claim loses superuser.               |
-| Pinniped    | none enforced             | `harbor/supervisor.yaml` maps the `email` claim to the username and passes `groups` through. The concierge `rbac` list (`optional/concierge.yaml`) decides what each group may do in the cluster.                                     |
-| Temporal    | none enforced             | `harbor/temporal.yaml` only signs users in to the Web UI, so every realm user has full access. The realm import creates `temporal-admins` for a future JWT setup (see Temporal, Authentication).                                      |
-| Vault       | `admins`, `vault-admins`  | The `admin` role accepts only users with one of these groups and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -method=oidc role=admin`.                |
+| Application | Admin groups          | How the application uses the claim                                                                                                                                                                                                        |
+| ----------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Coder       | `coder-admins`        | `harbor/coder.yaml` maps the group to the `owner` role (`CODER_OIDC_USER_ROLE_MAPPING`). Role sync is a Coder Premium/Enterprise feature; without a licence the mapping is ignored and the first user to sign in becomes the owner.       |
+| Gitea       | `gitea-admins` (only) | `harbor/gitea.yaml` sets the OAuth source's `adminGroup`. Gitea accepts a single admin group, so, as with MSR, membership of `admins` alone gives no Gitea admin.                                                                         |
+| MSR         | `msr-admins` (only)   | `harbor/msr.yaml` sets `oidc_admin_group`. Harbor accepts a single admin group and matches it exactly, and Keycloak lists only the groups a user belongs to directly, so membership of `admins` alone gives no Harbor admin.              |
+| NetBox      | `netbox-admins`       | `ucp/netbox.yaml` adds a last pipeline step, `netbox_sso.set_admin_from_groups`, that sets superuser on every login for this group and clears it for everyone else. A token without a `groups` claim loses superuser.                     |
+| Pinniped    | `pinniped-admins`     | `harbor/supervisor.yaml` maps the `email` claim to the username and passes `groups` through. The concierge `rbac` list (`optional/concierge.yaml`) lets `pinniped-admins` view the cluster and edit `sandbox`, and `devs` view `sandbox`. |
+| Temporal    | none enforced         | `harbor/temporal.yaml` only signs users in to the Web UI, so every realm user has full access. The realm import creates `temporal-admins` for a future JWT setup (see Temporal, Authentication).                                          |
+| Vault       | `vault-admins`        | The `admin` role accepts only users in this group and grants the `superuser` policy. The `default` role lets any realm user in with the `default` policy. Sign in with `bao login -namespace=mockingbird -method=oidc role=admin`.        |
 
 1. The realm import creates the `groups` scope. On a realm that already existed, create it by hand:
    under Client scopes, create a scope `groups` of type Default and add a mapper of type Group
@@ -154,11 +154,10 @@ both happen only when it creates a new realm.
 2. Under Clients, open `vault`, `netbox`, `msr`, `gitea` or `coder`, then Client scopes, and check that `groups` is a
    Default scope. On a realm that already existed, add it. A client recreated on such a realm needs
    this step again.
-3. Under Groups, add your users to the groups of the table. `vault-admins`, `netbox-admins`,
-   `gitea-admins`, `coder-admins`, `msr-admins` and `temporal-admins` are subgroups of `admins`, which the import creates. On a realm that already existed,
-   create the missing subgroup under `admins`. Membership of `admins` grants admin on Vault,
-   NetBox and Coder at once, but not on Gitea or MSR, which need `admins/gitea-admins` and `admins/msr-admins`. MinIO needs `admins/consoleAdmin`
-   on top (see MinIO policy mapping).
+3. Under Groups, add your users to the groups of the table. They are subgroups of `admins`, as is
+   `temporal-admins`, and the import creates them. On a realm that already existed, create the missing
+   subgroup under `admins`. Membership of `admins` itself grants no admin rights: join each
+   application's group. MinIO needs `admins/consoleAdmin` (see MinIO policy mapping).
 4. Check the result under Clients, the client, Client scopes, Evaluate. Pick a user and open the
    generated ID token: it must contain the expected `groups`, for example `"groups": ["msr-admins"]`.
 
@@ -232,6 +231,19 @@ outside the cluster, over KMIP with mutual TLS. It initializes itself from the `
 stanzas in its config, which create the `admin` userpass user. No recovery key or root token is
 generated. It also registers Keycloak as an OIDC login, so apply the Identity Services section
 first.
+
+### Namespace
+
+The KV mount, Kubernetes auth, OIDC login and their policies live in the OpenBao namespace
+`mockingbird`, and so does every `secret/...` path in this document. Pass `-namespace=mockingbird` to
+`bao`, or set `BAO_NAMESPACE`. The `admin` userpass user stays in the root namespace: sign in without a
+namespace, and its token reaches `mockingbird` too. In the web UI, enter `mockingbird` as the namespace
+for the Keycloak sign-in.
+
+> [!WARNING]
+> Self-initialization runs only when OpenBao first initializes. Applying these samples to a Vault that
+> already holds data does not create the namespace, and the External Secrets store and KES then fail.
+> `secret/minio/kes` holds the MinIO encryption keys: losing them makes the stored objects unreadable.
 
 ### Prerequisites
 
@@ -327,7 +339,7 @@ upstream settings sit one level deeper than usual (`coder.coder.*`).
 | Part     | Wiring                                                                                                                                                                                                                                   |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | OIDC     | `coder-oidc-client` (in `iam`) registers the Keycloak client `coder`. Redirect URI: `/api/v2/users/oidc/callback`. The `CODER_OIDC_*` variables read the client ID and secret from `coder-oidc-credential`. No email domain is enforced. |
-| Admins   | Members of `admins` or `coder-admins` become owners (see Groups claim).                                                                                                                                                                  |
+| Admins   | Members of `coder-admins` become owners (see Groups claim).                                                                                                                                                                  |
 | Database | The `data` subchart creates Postgres (`coder-postgres-primary`); `CODER_PG_CONNECTION_URL` is built from `coder-postgres-pguser-coder-postgres`, with `search_path` set to the schema the operator creates.                              |
 | Route    | The chart's own HTTPRoute (`coder.coder.httproute`) attaches to the shared ListenerSet. The Service is `ClusterIP`.                                                                                                                      |
 
@@ -358,7 +370,7 @@ export GNUPGHOME="$(mktemp -d)"
 gpg --batch --pinentry-mode loopback --passphrase '' \
   --quick-generate-key "Gitea Sandbox <gitea@sandbox.local>" ed25519 sign never
 gpg --armor --export-secret-keys gitea@sandbox.local > private.asc
-bao kv put secret/gitea/gpg key=@private.asc
+bao kv put -namespace=mockingbird secret/gitea/gpg key=@private.asc
 rm -rf private.asc "$GNUPGHOME"
 ```
 
@@ -387,7 +399,7 @@ reads from Vault at `secret/sonarqube/saml`, property `certificate`. Store the b
 `BEGIN`/`END` lines (Keycloak: Realm settings, Keys, RS256, Certificate):
 
 ```shell
-bao kv put secret/sonarqube/saml certificate="<base64 certificate>"
+bao kv put -namespace=mockingbird secret/sonarqube/saml certificate="<base64 certificate>"
 ```
 
 ## Workload
@@ -422,9 +434,9 @@ in through Keycloak. Before applying the file:
    operator-created `minio-sa` service account:
 
 ```shell
-bao policy write minio-kes hack/samples/minio-kes.hcl
+bao policy write -namespace=mockingbird minio-kes hack/samples/minio-kes.hcl
 
-bao write auth/kubernetes/role/minio-kes \
+bao write -namespace=mockingbird auth/kubernetes/role/minio-kes \
   bound_service_account_names=minio-sa \
   bound_service_account_namespaces=minio \
   policies=minio-kes ttl=1h
@@ -562,7 +574,7 @@ not ready until then.
    Vault. A token expires after at most 365 days.
 
    ```shell
-   bao kv put secret/netbird/api token="<token>"
+   bao kv put -namespace=mockingbird secret/netbird/api token="<token>"
    ```
 
 2. Under DNS, Zones, add a zone whose name and domain are both `mockingbird.internal`, and give its
