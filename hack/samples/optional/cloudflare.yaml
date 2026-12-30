@@ -177,6 +177,9 @@ spec:
         # Dev only: this removes the lock on the config API.
         networkPolicy:
           enabled: false
+        # gRPC (NetBird peers) needs HTTP/2: over QUIC the grpc-status trailers are lost.
+        tunnel:
+          protocol: http2
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
