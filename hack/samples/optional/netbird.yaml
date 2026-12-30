@@ -2,7 +2,420 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: netbird
+  name: netbird-system
+# ---
+# apiVersion: helm.toolkit.fluxcd.io/v2
+# kind: HelmRelease
+# metadata:
+#   name: netbird-oidc-client
+#   namespace: iam
+# spec:
+#   interval: 10m0s
+#   releaseName: netbird-oidc-client
+#   timeout: 15m0s
+#   dependsOn:
+#     - name: external-secrets-generator
+#       namespace: sre
+#     - name: keycloak
+#       namespace: iam
+#   chart:
+#     spec:
+#       interval: 5m
+#       chart: keycloak
+#       version: 26.8.2
+#       sourceRef:
+#         kind: HelmRepository
+#         name: labsonline-catalog
+#         namespace: sre
+#   install:
+#     crds: CreateReplace
+#     remediation:
+#       remediateLastFailure: true
+#       retries: 3
+#   upgrade:
+#     crds: CreateReplace
+#   values:
+#     keycloak:
+#       enabled: false
+#     secret:
+#       enabled: true
+#       externalSecrets:
+#         - kind: ExternalSecret
+#           name: netbird-oidc-client
+#           hook: pre-install,pre-upgrade
+#           externalSecretSpec:
+#             refreshInterval: "0"
+#             target:
+#               creationPolicy: Owner
+#               template:
+#                 metadata:
+#                   labels:
+#                     operator.keycloak.org/kind: KeycloakOIDCClient
+#                 data:
+#                   client-secret: "{{ .password }}"
+#             dataFrom:
+#               - sourceRef:
+#                   generatorRef:
+#                     apiVersion: generators.external-secrets.io/v1alpha1
+#                     kind: ClusterGenerator
+#                     name: password-generator
+#     clients:
+#       # Only NetBird's embedded IdP talks to this client; the dashboard and CLI log in to the embedded IdP.
+#       - type: KeycloakOIDCClient
+#         name: netbird
+#         keycloakRef: keycloak
+#         realmRef: ${KEYCLOAK_REALM_NAME}
+#         client:
+#           enabled: true
+#           loginFlows:
+#             - STANDARD
+#           redirectUris:
+#             - https://vpn.${PUBLIC_DOMAIN_NAME}/oauth2/callback
+#             - https://vpn.${PUBLIC_DOMAIN_NAME}/oauth2/logout/callback
+#           auth:
+#             method: client-secret
+#             secretRef:
+#               name: netbird-oidc-client
+#               key: client-secret
+# ---
+# apiVersion: helm.toolkit.fluxcd.io/v2
+# kind: HelmRelease
+# metadata:
+#   name: netbird-server
+#   namespace: netbird-system
+# spec:
+#   interval: 10m0s
+#   releaseName: netbird-server
+#   timeout: 15m0s
+#   dependsOn:
+#     - name: external-secrets-generator
+#       namespace: sre
+#     - name: gateway
+#       namespace: kube-system
+#     - name: netbird-oidc-client
+#       namespace: iam
+#     - name: operator
+#       namespace: operators
+#   chart:
+#     spec:
+#       interval: 5m
+#       chart: netbird
+#       version: 2.0.1
+#       sourceRef:
+#         kind: HelmRepository
+#         name: labsonline-catalog
+#         namespace: sre
+#   install:
+#     crds: CreateReplace
+#     remediation:
+#       remediateLastFailure: true
+#       retries: 3
+#   upgrade:
+#     crds: CreateReplace
+#   # The tunnel proxy passes a WebSocket upgrade only to a port marked `kubernetes.io/ws`,
+#   # and the chart cannot set it on these Services.
+#   postRenderers:
+#     - kustomize:
+#         patches:
+#           - target:
+#               kind: Service
+#               name: netbird-management
+#             patch: |
+#               - op: add
+#                 path: /spec/ports/0/appProtocol
+#                 value: kubernetes.io/ws
+#           - target:
+#               kind: Service
+#               name: netbird-relay
+#             patch: |
+#               - op: add
+#                 path: /spec/ports/0/appProtocol
+#                 value: kubernetes.io/ws
+#           - target:
+#               kind: Service
+#               name: netbird-signal-http
+#             patch: |
+#               - op: add
+#                 path: /spec/ports/0/appProtocol
+#                 value: kubernetes.io/ws
+#   values:
+#     controlPlane:
+#       enabled: true
+#     server:
+#       # edition: enterprise
+#       dashboard:
+#         rootless: true
+#         config:
+#           api:
+#             httpEndpoint: https://vpn.${PUBLIC_DOMAIN_NAME}
+#             grpcEndpoint: https://vpn.${PUBLIC_DOMAIN_NAME}
+#           auth:
+#             clientSecretRef: {}
+#             authority: https://vpn.${PUBLIC_DOMAIN_NAME}/oauth2
+#       backend:
+#         split:
+#           signal:
+#             rootless: true
+#           management:
+#             rootless: true
+#             envFromSecret:
+#               # <secret>/<key>, see netbird-oidc-credential below.
+#               KEYCLOAK_CLIENT_SECRET: netbird-oidc-credential/secret
+#             # Added to the system CA bundle: the internal CA (Keycloak) and the Percona CA, which the embedded
+#             # IdP verifies Postgres against. SSL_CERT_FILE would replace the system bundle instead.
+#             env:
+#               SSL_CERT_DIR: /etc/netbird-ca:/etc/netbird-pg-ca
+#               # Serves the built-in MCP server at /api/mcp.
+#               NB_MCP_ENABLED: "true"
+#             volumes:
+#               - name: ca-bundle
+#                 secret:
+#                   secretName: ca-issuer
+#                   items:
+#                     - key: ca.crt
+#                       path: ca.crt
+#               - name: postgres-ca
+#                 secret:
+#                   secretName: netbird-server-postgr-cluster-cert
+#                   items:
+#                     - key: ca.crt
+#                       path: ca.crt
+#             volumeMounts:
+#               - name: postgres-ca
+#                 mountPath: /etc/netbird-pg-ca
+#                 readOnly: true
+#               - name: ca-bundle
+#                 mountPath: /etc/netbird-ca
+#                 readOnly: true
+#             config:
+#               relay:
+#                 addresses:
+#                   - rels://vpn.${PUBLIC_DOMAIN_NAME}:443
+#               signal:
+#                 uri: vpn.${PUBLIC_DOMAIN_NAME}:443
+#               embeddedIdp:
+#                 enabled: true
+#                 issuer: https://vpn.${PUBLIC_DOMAIN_NAME}/oauth2
+#                 dashboardRedirectURIs:
+#                   - https://netbird.${PUBLIC_DOMAIN_NAME}/nb-auth
+#                   - https://netbird.${PUBLIC_DOMAIN_NAME}/nb-silent-auth
+#                 dashboardPostLogoutRedirectURIs:
+#                   - https://netbird.${PUBLIC_DOMAIN_NAME}/
+#                 # Local fallback login, for when Keycloak is unavailable.
+#                 owner:
+#                   email: admin@${PUBLIC_DOMAIN_NAME}
+#                 storage:
+#                   type: postgres
+#                   config:
+#                     dsnRef:
+#                       name: netbird-server-postgr-pguser-netbird
+#                       key: uri
+#                 staticConnectors:
+#                   - type: keycloak
+#                     id: keycloak
+#                     name: Keycloak
+#                     config:
+#                       issuer: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}
+#                       clientID: netbird
+#                       clientSecret: "{{ .KEYCLOAK_CLIENT_SECRET }}"
+#                       redirectURI: https://vpn.${PUBLIC_DOMAIN_NAME}/oauth2/callback
+#               storeConfig:
+#                 engine: postgres
+#                 # Created by the Percona operator for the `netbird` user below.
+#                 dsnRef:
+#                   name: netbird-server-postgr-pguser-netbird
+#                   key: uri
+#           relay:
+#             rootless: true
+#             config:
+#               exposedAddress: rels://vpn.${PUBLIC_DOMAIN_NAME}:443
+#     secret:
+#       enabled: true
+#       externalSecrets:
+#         # - kind: ExternalSecret
+#         #   name: netbird-license-key
+#         #   hook: pre-install,pre-upgrade
+#         #   externalSecretSpec:
+#         #     secretStoreRef:
+#         #       name: vault
+#         #       kind: ClusterSecretStore
+#         #     data:
+#         #       # checkov:skip=CKV_SECRET_6
+#         #       - secretKey: license
+#         #         remoteRef:
+#         #           key: netbird/license
+#         #           property: key
+#         - kind: ExternalSecret
+#           name: netbird-management-credentials
+#           hook: pre-install,pre-upgrade
+#           externalSecretSpec:
+#             # Never refresh: a new key makes the encrypted data unreadable.
+#             refreshInterval: "0"
+#             target:
+#               creationPolicy: Owner
+#               template:
+#                 data:
+#                   datastore-encryption-key: "{{ .password | trunc 32 | b64enc }}"
+#                   session-cookie-encryption-key: "{{ .cookie | trunc 32 | b64enc }}"
+#                   owner-password: "{{ .owner | bcrypt }}"
+#                   owner-password-plaintext: "{{ .owner }}"
+#             dataFrom:
+#               - sourceRef:
+#                   generatorRef:
+#                     kind: ClusterGenerator
+#                     name: password-generator
+#               - sourceRef:
+#                   generatorRef:
+#                     kind: ClusterGenerator
+#                     name: password-generator
+#                 rewrite:
+#                   - regexp:
+#                       source: "^password$"
+#                       target: cookie
+#               - sourceRef:
+#                   generatorRef:
+#                     kind: ClusterGenerator
+#                     name: password-generator
+#                 rewrite:
+#                   - regexp:
+#                       source: "^password$"
+#                       target: owner
+#         - kind: ExternalSecret
+#           name: netbird-relay-credentials
+#           hook: pre-install,pre-upgrade
+#           externalSecretSpec:
+#             refreshInterval: "0"
+#             target:
+#               creationPolicy: Owner
+#               template:
+#                 data:
+#                   relay-auth-secret: "{{ .password }}"
+#             dataFrom:
+#               - sourceRef:
+#                   generatorRef:
+#                     kind: ClusterGenerator
+#                     name: password-generator
+#         # OIDC client secret generated in `iam` (see netbird-oidc-client above)
+#         - kind: ExternalSecret
+#           name: netbird-oidc-credential
+#           hook: pre-install,pre-upgrade
+#           externalSecretSpec:
+#             refreshInterval: 1h
+#             secretStoreRef:
+#               name: external-secrets-store-iam
+#               kind: SecretStore
+#             target:
+#               creationPolicy: Owner
+#               template:
+#                 data:
+#                   key: netbird
+#                   secret: "{{ .clientSecret }}"
+#             data:
+#               - secretKey: clientSecret
+#                 remoteRef:
+#                   key: netbird-oidc-client
+#                   property: client-secret
+#     data:
+#       enabled: true
+#       postgres:
+#         enabled: true
+#         postgresVersion: 17
+#         instances:
+#           - name: netbirddb
+#             replicas: 1
+#             dataVolumeClaimSpec:
+#               resources:
+#                 requests:
+#                   storage: 1Gi
+#         proxy:
+#           pgBouncer:
+#             replicas: 1
+#         # The Percona operator stays `initializing` without the pgBackRest image.
+#         backups:
+#           enabled: true
+#     gateway:
+#       enabled: true
+#       routes:
+#         - name: netbird-dashboard-route
+#           kind: HTTPRoute
+#           hostnames:
+#             - netbird.${PUBLIC_DOMAIN_NAME}
+#           rules:
+#             - backendRefs:
+#                 - name: netbird-dashboard
+#                   port: 80
+#           listeners:
+#             - name: public-gateway-listeners
+#               kind: ListenerSet
+#               namespace: cloudflare-system
+#         # One HTTPRoute for HTTP, gRPC (h2c Services) and WebSockets.
+#         - name: netbird-server-route
+#           kind: HTTPRoute
+#           hostnames:
+#             - vpn.${PUBLIC_DOMAIN_NAME}
+#           rules:
+#             - matches:
+#                 - path:
+#                     type: PathPrefix
+#                     value: /api
+#                 - path:
+#                     type: PathPrefix
+#                     value: /oauth2
+#               backendRefs:
+#                 - name: netbird-management
+#                   port: 80
+#             - matches:
+#                 - path:
+#                     type: PathPrefix
+#                     value: /ws-proxy/management
+#               timeouts:
+#                 request: 0s
+#               backendRefs:
+#                 - name: netbird-management
+#                   port: 80
+#             - matches:
+#                 - path:
+#                     type: PathPrefix
+#                     value: /management.ManagementService
+#                 - path:
+#                     type: PathPrefix
+#                     value: /management.ProxyService
+#               timeouts:
+#                 request: 0s
+#               backendRefs:
+#                 - name: netbird-management-grpc
+#                   port: 80
+#             - matches:
+#                 - path:
+#                     type: PathPrefix
+#                     value: /signalexchange.SignalExchange
+#               timeouts:
+#                 request: 0s
+#               backendRefs:
+#                 - name: netbird-signal-grpc
+#                   port: 80
+#             - matches:
+#                 - path:
+#                     type: PathPrefix
+#                     value: /ws-proxy/signal
+#               timeouts:
+#                 request: 0s
+#               backendRefs:
+#                 - name: netbird-signal-http
+#                   port: 80
+#             - matches:
+#                 - path:
+#                     type: PathPrefix
+#                     value: /relay
+#               timeouts:
+#                 request: 0s
+#               backendRefs:
+#                 - name: netbird-relay
+#                   port: 33080
+#           listeners:
+#             - name: public-gateway-listeners
+#               kind: ListenerSet
+#               namespace: cloudflare-system
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -20,7 +433,7 @@ spec:
     spec:
       interval: 5m
       chart: netbird
-      version: 0.9.0
+      version: 2.0.1
       sourceRef:
         kind: HelmRepository
         name: labsonline-catalog
@@ -35,6 +448,9 @@ spec:
   values:
     operator:
       enabled: true
+      # Without this the operator talks to NetBird's hosted service.
+      # managementURL: https://vpn.${PUBLIC_DOMAIN_NAME}
+      # routingClientImage: ghcr.io/netbirdio/netbird:0.85.2
       operator:
         resources: {}
       netbirdAPI:
@@ -75,7 +491,7 @@ spec:
     spec:
       interval: 5m
       chart: netbird
-      version: 0.9.0
+      version: 2.0.1
       sourceRef:
         kind: HelmRepository
         name: labsonline-catalog
@@ -99,14 +515,17 @@ spec:
           groups:
             - device
 ---
+# The operator runs the routing peers for this router: it creates their setup key and
+# passes them its management URL. The DNS zone must already exist in NetBird, under this
+# exact name (DNS > Zones), or the router is not created.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
-  name: netbird-routing-peer
+  name: netbird-router
   namespace: netbird-system
 spec:
   interval: 10m0s
-  releaseName: netbird-routing-peer
+  releaseName: netbird-router
   timeout: 15m0s
   dependsOn:
     - name: netbird-operator
@@ -115,7 +534,7 @@ spec:
     spec:
       interval: 5m
       chart: netbird
-      version: 0.9.0
+      version: 2.0.1
       sourceRef:
         kind: HelmRepository
         name: labsonline-catalog
@@ -128,24 +547,12 @@ spec:
   upgrade:
     crds: CreateReplace
   values:
-    peer:
+    router:
       enabled: true
-      hostname: netbird-k8s-router-mockingbird
-      secret:
-        create: false
-        name: netbird-secret-setup
-    secret:
-      enabled: true
-      externalSecrets:
-        - kind: ExternalSecret
-          name: netbird-secret-setup
-          hook: pre-install,pre-upgrade
-          externalSecretSpec:
-            secretStoreRef:
-              name: external-secrets-store-vault
-              kind: ClusterSecretStore
-            data:
-              - secretKey: NB_SETUP_KEY
-                remoteRef:
-                  key: netbird/setup/mockingbird
-                  property: key
+      name: mockingbird
+      domain: mockingbird.internal
+      # Services in this namespace, reachable as <name>.netbird-system.mockingbird.internal.
+      resources:
+        - name: netbird-dashboard
+      groups:
+        - name: All
