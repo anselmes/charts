@@ -3,10 +3,10 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: create-key-{{ include "netbird.name" . }}
+  name: create-key-{{ include "netbird-stack.name" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "netbird.labels" $ | nindent 4 }}
+    {{- include "netbird-stack.labels" $ | nindent 4 }}
   annotations:
     helm.sh/hook: post-install,post-upgrade
     helm.sh/hook-weight: "5"
@@ -32,10 +32,10 @@ spec:
               apiVersion: netbird.io/v1alpha1
               kind: SetupKey
               metadata:
-                name: {{ include "netbird.name" . }}-setup-key
+                name: {{ include "netbird-stack.name" . }}-setup-key
                 namespace: {{ .Release.Namespace }}
                 labels:
-                  {{- include "netbird.labels" $ | nindent 18 }}
+                  {{- include "netbird-stack.labels" $ | nindent 18 }}
               spec:
                 name: netbird
                 ephemeral: {{ .Values.client.setupKey.ephemeral }}

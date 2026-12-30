@@ -3,16 +3,16 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "netbird.name" . }}-reverse-proxy
+  name: {{ include "netbird-stack.name" . }}-reverse-proxy
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "netbird.labels" $ | nindent 4 }}
+    {{- include "netbird-stack.labels" $ | nindent 4 }}
     app: netbird-reverse-proxy
 spec:
   replicas: {{ .Values.proxy.replicaCount }}
   selector:
     matchLabels:
-      {{- include "netbird.selectorLabels" $ | nindent 6 }}
+      {{- include "netbird-stack.selectorLabels" $ | nindent 6 }}
       app: netbird-reverse-proxy
   template:
     metadata:
@@ -21,7 +21,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       labels:
-        {{- include "netbird.labels" $ | nindent 8 }}
+        {{- include "netbird-stack.labels" $ | nindent 8 }}
         {{- with .Values.proxy.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -64,7 +64,7 @@ spec:
             - name: NB_PROXY_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "netbird.name" . }}-proxy-token
+                  name: {{ include "netbird-stack.name" . }}-proxy-token
                   key: NB_PROXY_TOKEN
             - name: NB_PROXY_PRIVATE
               value: "true"

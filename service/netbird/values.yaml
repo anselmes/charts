@@ -240,6 +240,100 @@ router:
   groups: []
     # - name: All
 
+# MARK: - Server
+
+controlPlane:
+  enabled: false
+
+server:
+  fullnameOverride: netbird
+
+  # community or enterprise. enterprise runs the enterprise images of the
+  # dashboard, management and signal (the relay has no enterprise build) and sets
+  # the environment they need, configured under enterprise below. Management and
+  # signal run one replica each unless enterprise.highAvailability is enabled.
+  edition: community
+
+  # Enterprise edition settings, read only with edition: enterprise. See docs/enterprise.md.
+  enterprise:
+    # Passed to management, signal and the flow services as NB_LICENSE_KEY.
+    # Set exactly one: value, or secretKeyRef ({name, key}) to a Secret in each
+    # of their namespaces. An inline value goes into the <fullname>-enterprise Secret.
+    licenseKey:
+      secretKeyRef:
+        name: netbird-license-key
+        key: license
+
+  dashboard:
+    config:
+      api:
+        httpEndpoint: https://netbird.local
+        grpcEndpoint: https://netbird.local
+      auth:
+        audience: netbird-dashboard
+        clientId: netbird-dashboard
+        clientSecretRef: {}
+        authority: https://netbird.local/oauth2
+        useAuth0: false
+        supportedScopes: "openid profile email groups"
+        # Empty follows the IdP: /nb-auth and /nb-silent-auth with the embedded IdP,
+        # the dashboard defaults (/#callback, /#silent-callback) otherwise.
+        redirectUri: ""
+        silentRedirectUri: ""
+        tokenSource: accessToken
+
+  backend:
+    split:
+      management:
+        config:
+          dataStoreEncryptionKeyRef:
+            name: netbird-management-credentials
+            key: datastore-encryption-key
+          relay:
+            addresses:
+              - rels://netbird.local:443
+          signal:
+            proto: https
+            uri: netbird.local:443
+          embeddedIdp:
+            issuer: https://netbird.local/oauth2
+            sessionCookieEncryptionKeyRef:
+              name: netbird-management-credentials
+              key: session-cookie-encryption-key
+            dashboardRedirectURIs:
+              - https://dashboard.netbird.local/nb-auth
+              - https://dashboard.netbird.local/nb-silent-auth
+            dashboardPostLogoutRedirectURIs:
+              - https://dashboard.netbird.local/
+            owner:
+              email: admin@netbird.local
+              passwordRef:
+                name: netbird-management-credentials
+                key: owner-password
+            storage:
+              type: sqlite3
+              config:
+                file: /var/lib/netbird/idp.db
+                dsn: ""
+                # References a key in a Secret in this component's namespace. Mutually exclusive with dsn.
+                dsnRef: {}
+          reverseProxy:
+            trustedHTTPProxiesCount: 1
+          storeConfig:
+            # sqlite or postgres. NetBird 0.82.0 removed mysql; migrate to postgres on 0.81.x first.
+            engine: sqlite
+            # Required for postgres. Mutually exclusive with dsnRef.
+            dsn: ""
+            # References a key in a Secret in this component's namespace.
+            dsnRef: {}
+
+      relay:
+        config:
+          exposedAddress: rels://netbird.local:443
+          authSecretRef:
+            name: netbird-relay-credentials
+            key: relay-auth-secret
+
 # MARK: - Operator
 
 operator:
@@ -319,17 +413,281 @@ operator:
 secret:
   enabled: false
 
+  generators: []
+    # - kind: Password
+    #   name: password-generator-netbird
+    #   generator:
+    #     passwordSpec:
+    #       length: 42
+    #       digits: 5
+    #       symbols: 5
+    #       symbolCharacters: -_$@
+    #       noUpper: false
+    #       allowRepeat: true
+
   externalSecrets:
-    - kind: ExternalSecret
-      name: netbird-mgmt-api-key
-      hook: pre-install,pre-upgrade
-      externalSecretSpec:
-        secretStoreRef:
-          name: vault
-          kind: ClusterSecretStore
-        data:
-          # checkov:skip=CKV_SECRET_6
-          - secretKey: NB_API_KEY
-            remoteRef:
-              key: netbird
-              property: key
+    # - kind: ExternalSecret
+    #   name: netbird-mgmt-api-key
+    #   hook: pre-install,pre-upgrade
+    #   externalSecretSpec:
+    #     secretStoreRef:
+    #       name: vault
+    #       kind: ClusterSecretStore
+    #     data:
+    #       # checkov:skip=CKV_SECRET_6
+    #       - secretKey: NB_API_KEY
+    #         remoteRef:
+    #           key: netbird/api
+    #           property: key
+    # - kind: ExternalSecret
+    #   name: netbird-license-key
+    #   hook: pre-install,pre-upgrade
+    #   externalSecretSpec:
+    #     secretStoreRef:
+    #       name: vault
+    #       kind: ClusterSecretStore
+    #     data:
+    #       # checkov:skip=CKV_SECRET_6
+    #       - secretKey: license
+    #         remoteRef:
+    #           key: netbird/license
+    #           property: key
+    # - kind: ExternalSecret
+    #   name: netbird-management-credentials
+    #   hook: pre-install,pre-upgrade
+    #   externalSecretSpec:
+    #     refreshInterval: "0"
+    #     target:
+    #       creationPolicy: Owner
+    #       template:
+    #         data:
+    #           # 32 bytes, base64-encoded.
+    #           datastore-encryption-key: "{{ .password | trunc 32 | b64enc }}"
+    #           session-cookie-encryption-key: "{{ .cookie | trunc 32 | b64enc }}"
+    #           # NetBird reads the bcrypt hash; log in with the plaintext.
+    #           owner-password: "{{ .owner | bcrypt }}"
+    #           owner-password-plaintext: "{{ .owner }}"
+    #     dataFrom:
+    #       - sourceRef:
+    #           generatorRef:
+    #             apiVersion: generators.external-secrets.io/v1alpha1
+    #             kind: Password
+    #             name: password-generator-netbird
+    #       - sourceRef:
+    #           generatorRef:
+    #             apiVersion: generators.external-secrets.io/v1alpha1
+    #             kind: Password
+    #             name: password-generator-netbird
+    #         rewrite:
+    #           - regexp:
+    #               source: "^password$"
+    #               target: encryption
+    #       - sourceRef:
+    #           generatorRef:
+    #             apiVersion: generators.external-secrets.io/v1alpha1
+    #             kind: Password
+    #             name: password-generator-netbird
+    #         rewrite:
+    #           - regexp:
+    #               source: "^password$"
+    #               target: cookie
+    # - kind: ExternalSecret
+    #   name: netbird-relay-credentials
+    #   hook: pre-install,pre-upgrade
+    #   externalSecretSpec:
+    #     refreshInterval: "0"
+    #     target:
+    #       creationPolicy: Owner
+    #       template:
+    #         data:
+    #           relay-auth-secret: "{{ .password }}"
+    #     dataFrom:
+    #       - sourceRef:
+    #           generatorRef:
+    #             apiVersion: generators.external-secrets.io/v1alpha1
+    #             kind: Password
+    #             name: password-generator-netbird
+
+# MARK: - Postgres
+
+data:
+  enabled: false
+
+  postgres:
+    enabled: false
+    postgresVersion: 17
+    finalizers:
+      - percona.com/delete-pvc
+      - percona.com/delete-ssl
+      - percona.com/delete-backups
+    users:
+      - name: netbird
+        databases:
+          - netbird
+        # NetBird creates its tables in `public`.
+        grantPublicSchemaAccess: true
+    instances:
+      - name: netbird
+        replicas: 3
+        dataVolumeClaimSpec:
+          storageClassName: ""
+          resources:
+            requests:
+              storage: 1Gi
+
+    proxy:
+      pgBouncer:
+        replicas: 2
+
+    backups:
+      enabled: false
+      trackLatestRestorableTime: true
+
+# MARK: - Cert Manager
+
+ca:
+  enabled: false
+
+  issuers: []
+    # - name: ca-issuer-netbird
+    #   selfSigned: true
+    #   secret:
+    #     create: false
+
+# MARK: - Gateway
+
+gateway:
+  enabled: false
+
+  gateways: []
+    # - name: netbird-gateway
+    #   className: envoy
+    #   listeners:
+    #     - name: https
+    #       port: 443
+    #       protocol: HTTPS
+    #       hostname: "*.netbird.local"
+    #       allowedRoutes:
+    #         namespaces:
+    #           from: Same
+    #       tls:
+    #         mode: Terminate
+    #         certificateRefs:
+    #           - name: netbird-gw-cert
+    #             issuer: ca-issuer-netbird
+    #             type: Issuer
+
+  routes:
+    - name: netbird-dashboard-route
+      kind: HTTPRoute
+      hostnames:
+        - dashboard.netbird.local
+      rules:
+        # HTTP -> HTTPS redirect in the same route: the header match is more specific than the
+        # catch-all rule below, so it wins only for plain-HTTP requests (Envoy sets X-Forwarded-Proto).
+        # Remove this rule if the gateway has no HTTP listener.
+        # - matches:
+        #     - headers:
+        #         - name: X-Forwarded-Proto
+        #           value: http
+        #   filters:
+        #     - type: RequestRedirect
+        #       requestRedirect:
+        #         scheme: https
+        #         statusCode: 301
+        - backendRefs:
+            - name: "{{ .Release.Name }}-dashboard"
+              port: 80
+      listeners:
+        - name: netbird-gateway
+    # One HTTPRoute for HTTP, gRPC (h2c Services) and WebSockets.
+    - name: netbird-server-route
+      kind: HTTPRoute
+      hostnames:
+        - netbird.local
+      rules:
+        # HTTP -> HTTPS redirect in the same route: the header match is more specific than the
+        # catch-all rule below, so it wins only for plain-HTTP requests (Envoy sets X-Forwarded-Proto).
+        # Remove this rule if the gateway has no HTTP listener.
+        # - matches:
+        #     - headers:
+        #         - name: X-Forwarded-Proto
+        #           value: http
+        #   filters:
+        #     - type: RequestRedirect
+        #       requestRedirect:
+        #         scheme: https
+        #         statusCode: 301
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /api
+            - path:
+                type: PathPrefix
+                value: /oauth2
+          backendRefs:
+            - name: "{{ .Release.Name }}-management"
+              port: 80
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /ws-proxy/management
+          timeouts:
+            request: 0s
+          backendRefs:
+            - name: "{{ .Release.Name }}-management"
+              port: 80
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /management.ManagementService
+            - path:
+                type: PathPrefix
+                value: /management.ProxyService
+          timeouts:
+            request: 0s
+          backendRefs:
+            - name: "{{ .Release.Name }}-management-grpc"
+              port: 80
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /signalexchange.SignalExchange
+          timeouts:
+            request: 0s
+          backendRefs:
+            - name: "{{ .Release.Name }}-signal-grpc"
+              port: 80
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /ws-proxy/signal
+          timeouts:
+            request: 0s
+          backendRefs:
+            - name: "{{ .Release.Name }}-signal-http"
+              port: 80
+        - matches:
+            - path:
+                type: PathPrefix
+                value: /relay
+          timeouts:
+            request: 0s
+          backendRefs:
+            - name: "{{ .Release.Name }}-relay"
+              port: 33080
+      listeners:
+        - name: "{{ .Release.Name }}-gateway"
+
+      policies: []
+        # - name: netbird-backend-tls
+        #   validation:
+        #     hostname: "{{ .Release.Name }}.{{ .Release.Namespace }}.svc.cluster.local"
+        #     caCertificateRefs:
+        #       - group: ""
+        #         kind: ConfigMap
+        #         name: kube-root-ca.crt
+        #   targetRefs:
+        #     - group: ""
+        #       kind: Service
+        #       name: "{{ .Release.Name }}"

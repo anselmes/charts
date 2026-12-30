@@ -18,12 +18,12 @@ this cluster (and optionally its pods) into a NetBird network.
 - **netbird-operator**: Disabled
 {{- end }}
 {{- if .Values.peer.enabled }}
-- **Routing peer**: {{ include "netbird.name" . }}-peer ({{ .Values.peer.hostname }}, {{ .Values.peer.replicaCount }} replica(s))
+- **Routing peer**: {{ include "netbird-stack.name" . }}-peer ({{ .Values.peer.hostname }}, {{ .Values.peer.replicaCount }} replica(s))
 {{- else }}
 - **Routing peer**: Disabled
 {{- end }}
 {{- if .Values.proxy.enabled }}
-- **Reverse proxy**: {{ include "netbird.name" . }}-reverse-proxy ({{ .Values.proxy.replicaCount }} replica(s), domain: {{ .Values.proxy.config.domain }})
+- **Reverse proxy**: {{ include "netbird-stack.name" . }}-reverse-proxy ({{ .Values.proxy.replicaCount }} replica(s), domain: {{ .Values.proxy.config.domain }})
 {{- else }}
 - **Reverse proxy**: Disabled
 {{- end }}
@@ -55,8 +55,8 @@ this cluster (and optionally its pods) into a NetBird network.
 
 3. **Check the routing peer**:
    ```bash
-   kubectl get deployment {{ include "netbird.name" . }}-peer -n {{ .Release.Namespace }}
-   kubectl logs -n {{ .Release.Namespace }} deployment/{{ include "netbird.name" . }}-peer
+   kubectl get deployment {{ include "netbird-stack.name" . }}-peer -n {{ .Release.Namespace }}
+   kubectl logs -n {{ .Release.Namespace }} deployment/{{ include "netbird-stack.name" . }}-peer
    ```
 {{- end }}
 
@@ -64,8 +64,8 @@ this cluster (and optionally its pods) into a NetBird network.
 
 4. **Check the reverse proxy**:
    ```bash
-   kubectl get deployment {{ include "netbird.name" . }}-reverse-proxy -n {{ .Release.Namespace }}
-   kubectl logs -n {{ .Release.Namespace }} deployment/{{ include "netbird.name" . }}-reverse-proxy
+   kubectl get deployment {{ include "netbird-stack.name" . }}-reverse-proxy -n {{ .Release.Namespace }}
+   kubectl logs -n {{ .Release.Namespace }} deployment/{{ include "netbird-stack.name" . }}-reverse-proxy
    ```
 {{- end }}
 
@@ -90,8 +90,8 @@ kubectl get crd | grep netbird.io
 
 **If setup key or sidecar profile jobs fail:**
 ```bash
-kubectl logs -n {{ .Release.Namespace }} jobs/create-key-{{ include "netbird.name" . }} --follow
-kubectl logs -n {{ .Release.Namespace }} jobs/create-profile-{{ include "netbird.name" . }} --follow
+kubectl logs -n {{ .Release.Namespace }} jobs/create-key-{{ include "netbird-stack.name" . }} --follow
+kubectl logs -n {{ .Release.Namespace }} jobs/create-profile-{{ include "netbird-stack.name" . }} --follow
 ```
 {{- end }}
 

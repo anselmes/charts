@@ -6,7 +6,7 @@ metadata:
   name: {{ .Values.router.name }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "netbird.labels" $ | nindent 4 }}
+    {{- include "netbird-stack.labels" $ | nindent 4 }}
     app: netbird-router
 spec:
   dnsZoneRef:
