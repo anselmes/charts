@@ -20,11 +20,12 @@ kubectl create namespace ucp
 ## Core Services
 
 ```shell
+kubectl apply -f hack/samples/core/operator.yaml
+
 kubectl apply -f hack/samples/core/envoy.yaml
 kubectl apply -f hack/samples/core/eso.yaml
 kubectl apply -f hack/samples/core/certmanager.yaml
 kubectl apply -f hack/samples/core/trust.yaml
-kubectl apply -f hack/samples/core/operator.yaml
 
 envsubst < hack/samples/core/gateway.yaml | kubectl apply -f -
 ```
@@ -35,7 +36,7 @@ envsubst < hack/samples/core/gateway.yaml | kubectl apply -f -
 
 Keycloak runs in the `iam` namespace under the Keycloak operator. `harbor/keycloak.yaml` installs the
 operator in `operators`, then the Keycloak server, a Percona PostgreSQL cluster, the realm import
-named by `KEYCLOAK_REALM_NAME` and the gateway route. External Secrets generates the bootstrap `admin`
+named by `KEYCLOAK_REALM_NAME` and the gateway routes. External Secrets generates the bootstrap `admin`
 password from the `password-generator` ClusterGenerator, so no credential is committed.
 
 Set the realm variables from `hack/samples/example.env` in `hack/samples/.env` (git-ignored). The
@@ -45,6 +46,8 @@ Vault and MinIO samples read the same variables:
 | ----------------------------- | --------------------------------------- |
 | `KEYCLOAK_REALM_NAME`         | Realm id and name shared by the clients |
 | `KEYCLOAK_REALM_DISPLAY_NAME` | Realm display name                      |
+| `DOMAIN_NAME`                 | Domain of the internal `iam` hostname   |
+| `PUBLIC_DOMAIN_NAME`          | Domain of the public `iam` hostname     |
 
 ```shell
 set -a && source hack/samples/.env && set +a
@@ -83,6 +86,24 @@ kubectl -n iam delete pod keycloak-0
 The database user and name are `keycloak`, not the Percona default `keycloak-postgres`. Keycloak runs
 an unquoted `SET SEARCH_PATH TO <user>` at startup, which fails on a name with a hyphen.
 
+#### Public login
+
+The `keycloak-public` route publishes the realm's login paths as `iam.${PUBLIC_DOMAIN_NAME}` through
+the Cloudflare tunnel (`optional/cloudflare.yaml`). The admin console and the `master` realm stay on
+`iam.${DOMAIN_NAME}`. Keycloak takes its hostname, and so the token issuer, from each request, and
+both routes overwrite `X-Forwarded-Host` so that clients cannot choose it.
+
+The realm import turns brute force detection on. On a realm that already existed, turn it on by hand
+before you expose the login: under Realm settings, Security defenses, Brute force detection, pick a
+mode other than Disabled and save.
+
+#### Realm administrators
+
+Members of `admins/keycloak-admins` hold the `realm-admin` role of the realm and manage it at
+`https://iam.${DOMAIN_NAME}/admin/${KEYCLOAK_REALM_NAME}/console/`. On a realm that already existed,
+create the subgroup under `admins` and, on its Role mapping tab, assign the `realm-admin` role of the
+`realm-management` client.
+
 #### OIDC clients
 
 Applications register with Keycloak through `KeycloakOIDCClient` resources, rendered by the
@@ -90,15 +111,15 @@ Applications register with Keycloak through `KeycloakOIDCClient` resources, rend
 Keycloak resource, so each `*-keycloak-client` release uses `targetNamespace: iam`. The client secret
 is generated in `iam` and synced into the application's namespace by a ClusterSecretStore:
 
-| Application | Sample                 | Client release          | Secret in the application namespace      |
-| ----------- | ---------------------- | ----------------------- | ---------------------------------------- |
-| Coder       | `harbor/coder.yaml`    | `coder-oidc-client`     | `coder-oidc-credential` in `cicd`        |
-| Gitea       | `harbor/gitea.yaml`    | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`        |
-| MinIO       | `optional/minio.yaml`  | `minio-keycloak-client` | `minio-oidc-client` in `minio`           |
-| MSR         | `harbor/msr.yaml`      | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`          |
-| NetBox      | `ucp/netbox.yaml`      | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`        |
-| Temporal    | `harbor/temporal.yaml` | `temporal-oidc-client`  | `temporal-oidc-credential` in `temporal` |
-| Vault       | `ucp/vault.yaml`       | `vault-keycloak-client` | `vault-oidc-client` in `ucp`             |
+| Application | Sample                   | Client release          | Secret in the application namespace       |
+| ----------- | ------------------------ | ----------------------- | ----------------------------------------- |
+| Coder       | `harbor/coder.yaml`      | `coder-oidc-client`     | `coder-oidc-credential` in `cicd`         |
+| Gitea       | `harbor/gitea.yaml`      | `gitea-oidc-client`     | `gitea-oidc-credential` in `cicd`         |
+| MinIO       | `optional/minio.yaml`    | `minio-keycloak-client` | `minio-oidc-client` in `minio`            |
+| MSR         | `harbor/msr.yaml`        | `msr-oidc-client`       | `msr-oidc-credential` in `cicd`           |
+| NetBox      | `ucp/netbox.yaml`        | `netbox-oidc-client`    | `netbox-oidc-credential` in `ucp`         |
+| Temporal    | `harbor/temporal.yaml`   | `temporal-oidc-client`  | `temporal-oidc-credential` in `temporal`  |
+| Vault       | `ucp/vault.yaml`         | `vault-keycloak-client` | `vault-oidc-client` in `ucp`              |
 
 `harbor/keycloak.yaml` also creates the `external-secrets-store-iam` store and the read-only
 `oidc-client-reader` RBAC. The Role names each readable Secret, so add the Secret of any new client to
@@ -203,89 +224,52 @@ The realm import creates the `saml` client scope, shared by every SAML client (S
 
 ## Infra Services
 
-Vault (OpenBao) auto-unseals with a NetHSM through PKCS#11 and initializes itself from the
-`initialize` stanzas in its config, which create the `admin` userpass user. No recovery key or
-root token is generated. It also registers Keycloak as an OIDC login, so apply the Identity
-Services section first. Set the NetHSM variables from `hack/samples/example.env` in
-`hack/samples/.env` (git-ignored) before applying anything below:
+Vault (OpenBao) auto-unseals through a [Cosmian KMS](https://docs.cosmian.com/key_management_system/integrations/openbao.html)
+outside the cluster, over KMIP with mutual TLS. It initializes itself from the `initialize`
+stanzas in its config, which create the `admin` userpass user. No recovery key or root token is
+generated. It also registers Keycloak as an OIDC login, so apply the Identity Services section
+first.
 
-| Variable                     | Purpose                                               |
-| ---------------------------- | ----------------------------------------------------- |
-| `NETHSM_ADDRESS`             | NetHSM host or `host:port` reachable from the cluster |
-| `NETHSM_OPERATOR_USERNAME`   | NetHSM user with the Operator role                    |
-| `NETHSM_OPERATOR_PASSPHRASE` | That user's passphrase, used as the seal `pin`        |
+### Prerequisites
 
-The NetHSM must be version 5.0 or later and hold the key `bao-root-rsa`
-(`RSA_Decryption_OAEP_SHA256`) with a `label` set to `bao-root-rsa`. The PKCS#11 library matches
-the seal's `key_label` against that label, so a key with only an id is never found.
+The KMS and its key:
+
+- Cosmian KMS (non-FIPS build) reachable from the cluster on port 5696.
+- An active AES-256 key, on which the user `vault` may `Encrypt` and `Decrypt`.
+- The `ca-issuer-tls` and `cosmian-client-vault` secrets.
+  The KMS certificate and `ca-issuer` must share the same root CA.
+
+Set these variables from `hack/samples/.example.env` in `hack/samples/.env` (git-ignored):
+
+| Variable      | Purpose                                                                     |
+| ------------- | --------------------------------------------------------------------------- |
+| `KMS_ADDRESS` | KMIP `host:port` that pods can reach, by name or IP address                 |
+| `KMS_KEY_ID`  | UID of the seal key.                                                        |
+
+### Apply
 
 ```shell
 set -a && source hack/samples/.env && set +a
-
-# optional: local NetHSM test instance (NETHSM_ADDRESS=<host-ip>:8443, operator/OperatorOperator)
-docker compose -f hack/samples/compose.yml --profile nethsm-only up -d
-
-kubectl -n ucp create configmap p11nethsm \
-  -o=yaml \
-  --dry-run=client \
-  --from-literal=p11nethsm.conf="$(envsubst < hack/samples/p11nethsm.conf)" | kubectl apply -f -
-
-kubectl apply -f hack/samples/ucp/ldap.yaml
 
 envsubst < hack/samples/ucp/vault.yaml | kubectl apply -f -
 envsubst < hack/samples/ucp/netbox.yaml | kubectl apply -f -
 ```
 
-### Local HSM scenarios (compose profiles)
+OpenBao needs the KMS at every start and exits when it cannot reach it. Changing the seal of an
+initialized Vault needs a seal migration with recovery keys, which this setup does not generate,
+so switching seals means starting from an empty Vault database.
 
-`hack/samples/compose.yml` runs the HSM side of the vault seal locally, selected by a profile.
-`COMPOSE_PROFILES` in `example.env` defaults to `softhsm`. Pick one profile at a time; the Cosmian
-profiles publish the same ports.
+### NetHSM alternative
 
-| Profile       | Runs                                    | Platforms    | Status                         |
-| ------------- | --------------------------------------- | ------------ | ------------------------------ |
-| `softhsm`     | Cosmian KMS with SoftHSM2 behind it     | arm64, amd64 | Same steps as the tested setup |
-| `nethsm`      | Cosmian KMS with a NetHSM test instance | amd64 only   | Untested                       |
-| `nethsm-only` | The NetHSM test instance, no Cosmian    | amd64 only   | Existing service               |
+`ucp/vault.yaml` keeps a commented `pkcs11` seal that unseals directly with a NetHSM (version 5.0
+or later). To use it instead of the `kmip` seal:
 
-```shell
-docker compose -f hack/samples/compose.yml --profile softhsm up -d --build
-```
-
-Cosmian serves KMIP on 5696 (mutual TLS) and HTTPS on 9998, which also serves its web UI at `https://localhost:9998/ui` (login with a client certificate: copy `/pki/client.p12` out of the `softhsm-pki` volume, password `cosmian-dev`, import it into the browser and trust `/pki/ca.pem`). The `nethsm` profiles add a Swagger UI for the NetHSM REST API at `http://localhost:8081`. In the `softhsm` profile it initialises a
-SoftHSM2 token, creates an AES key-encryption key inside it, and starts with that key as its
-`key_encryption_key`, so every key it stores is wrapped at rest by the HSM. The seal key is then an
-ordinary KMS AES-256 key; OpenBao's `kmip` seal cannot use a key held inside the HSM (Cosmian rejects the
-AES-GCM IV for HSM keys, and RSA-OAEP fails on SoftHSM and on the missing public-key link). Create the
-seal key once the stack is up (the entrypoint does not create it, so the UI's Locate page lists only the
-`hsm::<slot>::master-kek` key until you do). The probe is in the image; it creates an AES-256 key,
-activates it and prints its UID:
-
-```shell
-docker compose -f hack/samples/compose.yml exec cosmian-softhsm \
-  env KMIP_HOST=127.0.0.1 KMIP_PORT=5696 \
-      KMIP_CLIENT_CERT=/pki/client.pem KMIP_CLIENT_KEY=/pki/client.key KMIP_CA_CERT=/pki/ca.pem \
-  /opt/venv/bin/python /opt/kmip_probe.py create
-```
-
-Set that UID as `kms_key_id` in the commented `kmip` seal of `ucp/vault.yaml`, with
-`encrypt_alg = "AES_GCM"`. The new key shows as `Active` in the UI, not `HSM`. The UI's Symmetric section
-can also create an AES-256 key; this has not been tried here.
-
-A development PKI is generated into the `softhsm-pki` volume on first start (`ca.pem`, `client.pem`,
-`client.key`; copy it out with `docker compose cp cosmian-softhsm:/pki .`). The client certificate has the
-user name `admin`, which is the KMS's HSM admin, so use it for development only.
-
-The `nethsm` profile builds the image for amd64, installs the NetHSM PKCS#11 library as the KMS's
-`other` HSM library, and reaches the NetHSM container over the compose network. Two parts are
-unconfirmed: the release asset name of the x86_64 library (in `ucp/cosmian/Dockerfile`) and whether
-Cosmian can use an RSA key on the NetHSM as its key-encryption key. NetHSM has no AES-GCM or AES key wrap,
-so the key would be the `cosmian-kek` RSA key that the provisioner creates; set `COSMIAN_KEK` to its
-Cosmian id to try it. Without `COSMIAN_KEK` the KMS starts without a key-encryption key.
-
-To run Cosmian in Kubernetes against a NetHSM over the network, use the `nethsm-only` profile for a
-test NetHSM, or point `NETHSM_ADDRESS` at a real one. The Cosmian side of that setup, from the
-Cosmian Helm chart and KMS provider docs, is not part of these samples yet.
+- Use the image `ghcr.io/labsonline/openbao-hsm-ubi-nethsm`.
+- Set `NETHSM_ADDRESS`, `NETHSM_OPERATOR_USERNAME` and `NETHSM_OPERATOR_PASSPHRASE`.
+- Create the `p11nethsm` ConfigMap in `ucp` with the key `p11nethsm.conf`, and mount it at
+  `/etc/nitrokey/p11nethsm.conf`.
+- Create the key `bao-root-rsa` (`RSA_Decryption_OAEP_SHA256`) on the NetHSM with a `label` of the
+  same name. The PKCS#11 library matches `key_label` against the label, not the id.
 
 ## Shared Services
 
@@ -488,7 +472,6 @@ Keycloak sign-in.
 
 ```shell
 envsubst < hack/samples/optional/cloudflare.yaml | kubectl apply -f -
-envsubst < hack/samples/optional/netbird.yaml | kubectl apply -f -
 
 envsubst < hack/samples/carrier/temporalproxy.yaml | kubectl apply -f -
 envsubst < hack/samples/optional/temporalworker.yaml | kubectl apply -f -
