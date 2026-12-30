@@ -591,8 +591,8 @@ list of the `netbird-router` release; they must be in `netbird-system`.
 - NetBird clients use gRPC, so `optional/cloudflare.yaml` sets the tunnel protocol to `http2`.
   Cloudflare does not support gRPC on tunnel public hostnames, so use this setup for testing only.
 - Clients older than 0.83.0 never connect to Signal through the tunnel (`no registration header`).
-  The sample sets `routingClientImage` to 0.85.2, and operator 0.10.0 ships a cluster proxy built on
-  0.85.1.
+  The sample carries a commented `routingClientImage` for 0.86.1, and operator 0.10.0 ships a cluster
+  proxy built on 0.85.1.
 
 ### Other
 
