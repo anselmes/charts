@@ -51,8 +51,9 @@ spec:
                 values:
                   - cicd
                   - iam
-                  - minio
-                  - netbird-system
                   - sre
-                  - temporal
                   - ucp
+                  # - kms-system
+                  # - minio
+                  # - netbird-system
+                  # - temporal
