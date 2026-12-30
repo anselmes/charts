@@ -155,6 +155,7 @@ spec:
                 - name: gitea-admins
                 - name: msr-admins
                 - name: netbox-admins
+                - name: pinniped-admins
                 - name: sonar-administrators
                 - name: temporal-admins
                 - name: vault-admins
@@ -358,12 +359,6 @@ spec:
     # One namespaced SecretStore per consumer, each able to read only the client secrets it needs.
     # Needs the `minio` and `ucp` namespaces to exist before this release installs.
     storeAccess:
-      - name: oidc-client-reader-minio
-        resourceNames:
-          - minio-oidc-client
-        serviceAccount:
-          name: oidc-client-reader
-          namespace: minio
       - name: oidc-client-reader-ucp
         resourceNames:
           - netbox-oidc-client
@@ -398,20 +393,6 @@ spec:
       #     name: oidc-client-reader
       #     namespace: netbird-system
     secretStores:
-      - kind: SecretStore
-        name: external-secrets-store-iam
-        namespace: minio
-        provider:
-          kubernetes:
-            remoteNamespace: iam
-            server:
-              caProvider:
-                type: ConfigMap
-                name: kube-root-ca.crt
-                key: ca.crt
-            auth:
-              serviceAccount:
-                name: oidc-client-reader
       - kind: SecretStore
         name: external-secrets-store-iam
         namespace: ucp

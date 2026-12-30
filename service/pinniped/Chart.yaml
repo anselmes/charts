@@ -8,9 +8,16 @@ dependencies:
     repository: oci://docker.io/bitnamicharts
     version: 2.4.23
     condition: pinniped.enabled
+  - alias: secret
+    name: eso
+    repository: oci://ghcr.io/labsonline/charts
+    version: 2.15.0
+    condition: secret.enabled
   - name: ca
     repository: oci://ghcr.io/labsonline/charts
-    version: 1.0.8
+    version: 1.3.0
+    condition: ca.enabled
   - name: gateway
     repository: oci://ghcr.io/labsonline/charts
-    version: 1.0.4
+    version: 1.2.3
+    condition: gateway.enabled
