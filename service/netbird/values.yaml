@@ -200,6 +200,8 @@ proxy:
 cluster:
   enabled: false
   name: prod
+  # Proxy pods. Unset keeps the operator's default of 3.
+  replicas:
 
   # NetBird group the proxy peers join.
   group:
@@ -230,6 +232,8 @@ router:
   enabled: false
   domain: prod.company.internal
   name: prod
+  # Routing peer pods. Unset keeps the operator's default of 3.
+  replicas:
   resources:
     - name: nginx
       # service:
@@ -237,6 +241,22 @@ router:
       # routerRef:
       #   name: prod
       #   namespace: default
+    # A subnet or host outside the cluster. The groups are created if missing.
+    # - name: lan
+    #   address: 10.0.0.0/24
+    #   groups:
+    #     - name: lan
+    #   # Allow these NetBird groups to reach the ports below. Needs at least
+    #   # one TCP or UDP port; NetBird gets one rule per protocol.
+    #   tcpPorts: [443]
+    #   udpPorts: []
+    #   policy:
+    #     # Defaults to the resource name.
+    #     name: lan
+    #     sourceGroups:
+    #       - admins
+    #   # Defaults to the router's network ID, read from the cluster.
+    #   networkID: ""
   groups: []
     # - name: All
 

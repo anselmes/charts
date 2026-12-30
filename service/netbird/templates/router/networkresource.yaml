@@ -1,5 +1,72 @@
 {{- if .Values.router.enabled }}
 {{- range .Values.router.resources }}
+{{- $routerName := (.routerRef | default dict).name | default $.Values.router.name }}
+{{- $routerNamespace := (.routerRef | default dict).namespace | default $.Release.Namespace }}
+{{- if .address }}
+{{- $policyName := printf "%s-%s" $.Release.Namespace .name }}
+{{- if .policy }}
+{{- /*
+  The operator builds rules only from the ports of the resources that name the
+  policy, so without ports it would create nothing.
+*/}}
+{{- if not (or .tcpPorts .udpPorts) }}
+{{- fail (printf "router resource %q: a policy needs tcpPorts or udpPorts" .name) }}
+{{- end }}
+---
+apiVersion: netbird.io/v1
+kind: NBPolicy
+metadata:
+  name: {{ $policyName }}
+  labels:
+    {{- include "netbird-stack.labels" $ | nindent 4 }}
+    app: netbird-router
+  finalizers:
+    # Without it, deleting this object would leave the policy in NetBird.
+    - netbird.io/cleanup
+spec:
+  name: {{ .policy.name | default .name | quote }}
+  sourceGroups:
+    {{- toYaml (required "a router resource policy needs sourceGroups" .policy.sourceGroups) | nindent 4 }}
+  bidirectional: false
+{{- end }}
+{{- /*
+  A subnet or host instead of a Service. Only the older NBResource API takes an
+  address. It needs the NetBird network ID, which the NetworkRouter reports once
+  it is ready, so the resource is left out until then.
+*/}}
+{{- $router := lookup "netbird.io/v1alpha1" "NetworkRouter" $routerNamespace $routerName }}
+{{- $networkID := .networkID | default (dig "status" "networkID" "" ($router | default dict)) }}
+{{- if $networkID }}
+---
+apiVersion: netbird.io/v1
+kind: NBResource
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "netbird-stack.labels" $ | nindent 4 }}
+    app: netbird-router
+spec:
+  name: {{ .name }}
+  networkID: {{ $networkID | quote }}
+  address: {{ .address | quote }}
+  {{- with .tcpPorts }}
+  tcpPorts:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .udpPorts }}
+  udpPorts:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if .policy }}
+  policyName: {{ $policyName }}
+  {{- end }}
+  groups:
+    {{- range .groups | default $.Values.router.groups }}
+    - {{ required "groups of a resource with an address take a name, not id or localRef" .name | quote }}
+    {{- end }}
+{{- end }}
+{{- else }}
 ---
 apiVersion: netbird.io/v1alpha1
 kind: NetworkResource
@@ -11,8 +78,8 @@ metadata:
     app: netbird-router
 spec:
   networkRouterRef:
-    name: {{ (.routerRef | default dict).name | default $.Values.router.name }}
-    namespace: {{ (.routerRef | default dict).namespace | default $.Release.Namespace }}
+    name: {{ $routerName }}
+    namespace: {{ $routerNamespace }}
   serviceRef:
     name: {{ (.service | default dict).name | default .name }}
   {{- /* Per-resource groups win; otherwise use the router-wide groups. */}}
@@ -20,5 +87,6 @@ spec:
   groups:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

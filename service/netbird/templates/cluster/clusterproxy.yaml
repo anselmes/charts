@@ -20,4 +20,8 @@ spec:
     - name: {{ .Values.cluster.group.name | default (printf "kubernetes-%s" .Values.cluster.name) | quote }}
     {{- end }}
   serviceAccountName: {{ include "netbird-stack.name" . }}-cluster-proxy
+  {{- with .Values.cluster.replicas }}
+  workloadOverride:
+    replicas: {{ . }}
+  {{- end }}
 {{- end }}
