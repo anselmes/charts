@@ -52,6 +52,7 @@ spec:
                   - cicd
                   - iam
                   - minio
+                  - netbird-system
                   - sre
                   - temporal
                   - ucp
