@@ -145,6 +145,8 @@ metadata:
 #       # edition: enterprise
 #       dashboard:
 #         rootless: true
+#         image:
+#           tag: v2.104.0-rootless
 #         config:
 #           api:
 #             httpEndpoint: https://vpn.${PUBLIC_DOMAIN_NAME}
@@ -156,8 +158,12 @@ metadata:
 #         split:
 #           signal:
 #             rootless: true
+#             image:
+#               tag: 0.86.1
 #           management:
 #             rootless: true
+#             image:
+#               tag: 0.86.1
 #             envFromSecret:
 #               # <secret>/<key>, see netbird-oidc-credential below.
 #               KEYCLOAK_CLIENT_SECRET: netbird-oidc-credential/secret
@@ -227,6 +233,8 @@ metadata:
 #                   key: uri
 #           relay:
 #             rootless: true
+#             image:
+#               tag: 0.86.1
 #             config:
 #               exposedAddress: rels://vpn.${PUBLIC_DOMAIN_NAME}:443
 #     secret:
@@ -450,7 +458,7 @@ spec:
       enabled: true
       # Without this the operator talks to NetBird's hosted service.
       # managementURL: https://vpn.${PUBLIC_DOMAIN_NAME}
-      # routingClientImage: ghcr.io/netbirdio/netbird:0.85.2
+      # routingClientImage: ghcr.io/netbirdio/netbird:0.86.1
       operator:
         resources: {}
       netbirdAPI:
@@ -506,9 +514,11 @@ spec:
   values:
     cluster:
       enabled: true
-      name: mockingbird
+      name: ${NAME}
+      # One node with little CPU to spare. The operator's default is 3.
+      # replicas: 1
       group:
-        create: false
+        create: true
         name: kubernetes
       rbac:
         admins:
@@ -549,10 +559,22 @@ spec:
   values:
     router:
       enabled: true
-      name: mockingbird
-      domain: mockingbird.internal
-      # Services in this namespace, reachable as <name>.netbird-system.mockingbird.internal.
+      name: ${NAME}
+      domain: ${INTERNAL_DOMAIN_NAME}
+      # replicas: 1
+      # Services in this namespace, reachable as <name>.netbird-system.${INTERNAL_DOMAIN_NAME}.
       resources:
-        - name: netbird-dashboard
-      groups:
-        - name: All
+        # - name: netbird-dashboard
+        # A network behind the routing peers rather than a Service.
+        - name: host-network
+          address: 192.168.65.0/24
+          groups:
+            - name: host-network
+          tcpPorts:
+            - 80
+            - 443
+          policy:
+            sourceGroups:
+              - device
+      # groups:
+      #   - name: All
