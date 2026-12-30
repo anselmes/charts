@@ -3,16 +3,16 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "netbird.name" . }}-peer
+  name: {{ include "netbird-stack.name" . }}-peer
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "netbird.labels" $ | nindent 4 }}
+    {{- include "netbird-stack.labels" $ | nindent 4 }}
     app: netbird
 spec:
   replicas: {{ .Values.peer.replicaCount }}
   selector:
     matchLabels:
-      {{- include "netbird.selectorLabels" $ | nindent 6 }}
+      {{- include "netbird-stack.selectorLabels" $ | nindent 6 }}
       app: netbird
   template:
     metadata:
@@ -21,7 +21,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       labels:
-        {{- include "netbird.labels" $ | nindent 8 }}
+        {{- include "netbird-stack.labels" $ | nindent 8 }}
         {{- with .Values.peer.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -79,7 +79,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: {{ include "netbird.name" . }}-config
+            name: {{ include "netbird-stack.name" . }}-config
       {{- end }}
       {{- with .Values.peer.nodeSelector }}
       nodeSelector:
