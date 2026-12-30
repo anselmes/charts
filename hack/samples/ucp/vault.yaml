@@ -321,17 +321,17 @@ spec:
               }
             }
 
-            # Applications live in the `mockingbird` namespace: its requests carry the `mockingbird/` path
+            # Applications live in the `${NAME}` namespace: its requests carry the `${NAME}/` path
             # prefix. The `admin` user and its policy stay in the root namespace, to manage namespaces.
             initialize "namespace" {
-              request "mockingbird" {
+              request "${NAME}" {
                 operation = "update"
-                path      = "sys/namespaces/mockingbird"
+                path      = "sys/namespaces/${NAME}"
               }
               # Policies are per namespace: the OIDC `admin` role below needs its own.
               request "superuser-policy" {
                 operation = "update"
-                path      = "mockingbird/sys/policies/acl/superuser"
+                path      = "${NAME}/sys/policies/acl/superuser"
                 data = {
                   policy = "path \"*\" { capabilities = [\"create\",\"read\",\"update\",\"delete\",\"list\",\"sudo\"] }"
                 }
@@ -342,7 +342,7 @@ spec:
             initialize "kv" {
               request "mount" {
                 operation = "update"
-                path      = "mockingbird/sys/mounts/secret"
+                path      = "${NAME}/sys/mounts/secret"
                 data = {
                   type    = "kv"
                   options = { version = "2" }
@@ -354,28 +354,28 @@ spec:
             initialize "eso" {
               request "auth" {
                 operation = "update"
-                path      = "mockingbird/sys/auth/kubernetes"
+                path      = "${NAME}/sys/auth/kubernetes"
                 data = {
                   type = "kubernetes"
                 }
               }
               request "config" {
                 operation = "update"
-                path      = "mockingbird/auth/kubernetes/config"
+                path      = "${NAME}/auth/kubernetes/config"
                 data = {
                   kubernetes_host = "https://kubernetes.default.svc"
                 }
               }
               request "policy" {
                 operation = "update"
-                path      = "mockingbird/sys/policies/acl/external-secrets"
+                path      = "${NAME}/sys/policies/acl/external-secrets"
                 data = {
                   policy = "path \"secret/data/*\" { capabilities = [\"create\",\"read\",\"update\",\"patch\"] }\npath \"secret/metadata/*\" { capabilities = [\"read\",\"list\",\"delete\"] }"
                 }
               }
               request "role" {
                 operation = "update"
-                path      = "mockingbird/auth/kubernetes/role/external-secrets"
+                path      = "${NAME}/auth/kubernetes/role/external-secrets"
                 data = {
                   bound_service_account_names      = ["external-secrets-operator-eso"]
                   bound_service_account_namespaces = ["operators"]
@@ -391,14 +391,14 @@ spec:
             initialize "oidc" {
               request "auth" {
                 operation = "update"
-                path      = "mockingbird/sys/auth/oidc"
+                path      = "${NAME}/sys/auth/oidc"
                 data = {
                   type = "oidc"
                 }
               }
               request "config" {
                 operation = "update"
-                path      = "mockingbird/auth/oidc/config"
+                path      = "${NAME}/auth/oidc/config"
                 data = {
                   oidc_discovery_url = "https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}"
                   oidc_client_id     = "vault"
@@ -419,7 +419,7 @@ spec:
               # Any realm user may sign in, but only gets the `default` policy.
               request "role-default" {
                 operation = "update"
-                path      = "mockingbird/auth/oidc/role/default"
+                path      = "${NAME}/auth/oidc/role/default"
                 data = {
                   user_claim            = "preferred_username"
                   oidc_scopes           = ["openid", "profile", "email"]
@@ -435,7 +435,7 @@ spec:
               # Sign in with role=admin. Needs a `groups` claim from Keycloak (see the README).
               request "role-admin" {
                 operation = "update"
-                path      = "mockingbird/auth/oidc/role/admin"
+                path      = "${NAME}/auth/oidc/role/admin"
                 data = {
                   user_claim            = "preferred_username"
                   groups_claim          = "groups"
@@ -586,7 +586,7 @@ spec:
         provider:
           vault:
             server: https://vault.ucp.svc.cluster.local:8200
-            namespace: mockingbird
+            namespace: ${NAME}
             path: secret
             version: v2
             caProvider:

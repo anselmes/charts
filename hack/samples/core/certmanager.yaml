@@ -136,7 +136,7 @@ spec:
     #     wait: true
     #     subject:
     #       organizations:
-    #         - mockingbird
+    #         - ${NAME}
     #     dns:
     #       name: ca-issuer
     #       aliases: []
