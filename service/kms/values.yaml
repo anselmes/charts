@@ -1,0 +1,224 @@
+## Default values for the cosmian-kms Helm chart.
+## This is a YAML-formatted file.
+## Declare variables to be passed into your templates.
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/cosmian/kms
+  pullPolicy: IfNotPresent
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ''
+
+resources:
+  # Recommended production baseline; tune to your workload.
+  limits:
+    cpu: '2'
+    memory: 1Gi
+  requests:
+    cpu: 250m
+    memory: 256Mi
+
+## Eviden KMS server configuration.
+## Every field here is translated to a `KMS_*` environment variable consumed
+## directly by the server binary (see crate/server/src/config/command_line/).
+kms:
+  # -- The default username used when no authentication method is configured.
+  defaultUsername: admin
+  # -- Development only: allow non-loopback binds without authentication.
+  insecureAllowUnauthenticated: false
+  # -- HTTP server hostname to bind to inside the container.
+  hostname: 0.0.0.0
+  # -- HTTP server port. Must match `service.port` / probe port unless overridden.
+  port: 9998
+  # -- Comma-separated list of origins allowed for CORS. Required for Web UI deployments.
+  corsAllowedOrigins: ''
+  # -- Number of actix-web worker threads. Leave empty to let actix-web decide.
+  httpWorkers: ''
+  # -- Role of this release's region in a multi-region active-active deployment:
+  # `leader` or `follower` (rendered as KMS_REGION_ROLE). Leave empty for a single-region
+  # deployment (the server default is `leader`). Exactly one region is the leader; only
+  # it generates CRLs and activates or revokes Crypto Officer ceremonies, a follower
+  # answers HTTP 422. `follower` requires `kms.database.type` postgresql or mysql.
+  # See examples/multi-region/.
+  regionRole: ''
+  # -- Set to true on every release of a multi-region deployment. The chart then refuses an
+  # empty `regionRole`, which would make the region a second leader. Leave false for a single region.
+  multiRegion: false
+  # -- Maximum requests per second per IP; leave empty to disable rate limiting.
+  rateLimitPerSecond: ''
+  # -- Enable the /.well-known/jwks.json endpoint.
+  jwksEnabled: false
+  # -- Serve the bundled web UI (React app baked into the image at
+  # /usr/local/cosmian/ui/dist/) on the same port as the KMIP/REST API.
+  # Set to false to disable it and return 404 on all /ui/ and SPA routes.
+  uiEnabled: true
+
+  database:
+    # -- One of: sqlite, postgresql, mysql, redis-findex (non-FIPS only).
+    type: sqlite
+    # -- Database connection URL for postgresql/mysql/redis-findex.
+    # Prefer `existingSecret` to avoid storing credentials in values.
+    url: ''
+    # -- Directory path used by the sqlite backend inside the container.
+    sqlitePath: /var/lib/cosmian-kms/sqlite-data
+    # -- Name of an existing Secret containing the DB URL / passwords.
+    # Expected keys: database-url, redis-master-password (as needed).
+    existingSecret: ''
+    # -- Clear the database on every start. NEVER enable in production.
+    clearDatabase: false
+
+  tls:
+    # -- Enable TLS on the KMS HTTP listener itself (in addition to, or instead
+    # of, TLS termination at the Ingress).
+    enabled: false
+    # -- Name of an existing Secret of type kubernetes.io/tls (tls.crt/tls.key)
+    # mounted into the container for KMS_TLS_CERT_FILE / KMS_TLS_KEY_FILE.
+    existingSecret: ''
+
+  auth:
+    # -- Name of an existing Secret holding OIDC/JWT auth material referenced
+    # via extraEnv/extraEnvFrom. Left generic since auth providers vary widely.
+    existingSecret: ''
+
+# Persistence for the sqlite database backend. Ignored for postgresql/mysql/
+# redis-findex, which are external. Prefer postgresql for HA deployments.
+persistence:
+  enabled: true
+  # -- Use an existing PVC instead of creating one.
+  existingClaim: ''
+  storageClassName: ''
+  accessModes:
+    - ReadWriteOnce
+  size: 4Gi
+  annotations: {}
+
+# MARK: - External Secret
+
+secret:
+  enabled: false
+
+  generators: []
+    # - kind: Password
+    #   name: kms-password-generator
+    #   generator:
+    #     passwordSpec:
+    #       length: 42
+    #       digits: 5
+    #       symbols: 5
+    #       symbolCharacters: -_$@
+    #       noUpper: false
+    #       allowRepeat: true
+
+  externalSecrets: []
+    # - kind: ExternalSecret
+    #   name: kms-admin-password
+    #   externalSecretSpec:
+    #     target:
+    #       creationPolicy: Orphan
+    #       immutable: true
+    #       template:
+    #         data:
+    #           password: "{{ .password }}"
+    #     dataFrom:
+    #       - sourceRef:
+    #           generatorRef:
+    #             apiVersion: generators.external-secrets.io/v1alpha1
+    #             kind: Password
+    #             name: kms-password-generator
+
+# MARK: - Postgres
+
+data:
+  postgres:
+    enabled: false
+    postgresVersion: 17
+    finalizers:
+      - percona.com/delete-pvc
+      - percona.com/delete-ssl
+      - percona.com/delete-backups
+    instances:
+      - name: kms
+        replicas: 3
+        dataVolumeClaimSpec:
+          storageClassName: ""
+          resources:
+            requests:
+              storage: 1Gi
+    proxy:
+      pgBouncer:
+        replicas: 2
+    backups:
+      enabled: false
+      trackLatestRestorableTime: true
+
+# MARK: - Cert Manager
+
+ca:
+  enabled: false
+
+  issuers: []
+    # - name: ca-issuer-kms
+    #   selfSigned: true
+    #   secret:
+    #     create: false
+
+# MARK: - Gateway
+
+gateway:
+  enabled: false
+
+  gateways: []
+    # - name: kms-gateway
+    #   className: envoy
+    #   listeners:
+    #     - name: https
+    #       port: 443
+    #       protocol: HTTPS
+    #       hostname: "*.kms.local"
+    #       allowedRoutes:
+    #         namespaces:
+    #           from: Same
+    #       tls:
+    #         mode: Terminate
+    #         certificateRefs:
+    #           - name: kms-gw-cert
+    #             issuer: ca-issuer-kms
+    #             type: Issuer
+
+  routes: []
+    # - name: kms-http-route
+    #   kind: HTTPRoute
+    #   hostnames:
+    #     - kms.local
+    #   rules:
+    #     # HTTP -> HTTPS redirect in the same route: the header match is more specific than the
+    #     # catch-all rule below, so it wins only for plain-HTTP requests (Envoy sets X-Forwarded-Proto).
+    #     # Remove this rule if the gateway has no HTTP listener.
+    #     # - matches:
+    #     #     - headers:
+    #     #         - name: X-Forwarded-Proto
+    #     #           value: http
+    #     #   filters:
+    #     #     - type: RequestRedirect
+    #     #       requestRedirect:
+    #     #         scheme: https
+    #     #         statusCode: 301
+    #     - backendRefs:
+    #         - name: "{{ .Release.Name }}"
+    #           port: 443
+    #   listeners:
+    #     - name: kms-gateway
+
+  policies: []
+    # - name: kms-backend-tls
+    #   validation:
+    #     hostname: "{{ .Release.Name }}.{{ .Release.Namespace }}.svc.cluster.local"
+    #     caCertificateRefs:
+    #       - group: ""
+    #         kind: ConfigMap
+    #         name: kube-root-ca.crt
+    #   targetRefs:
+    #     - group: ""
+    #       kind: Service
+    #       name: "{{ .Release.Name }}"
