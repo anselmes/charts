@@ -513,6 +513,87 @@ envsubst < hack/samples/optional/concierge.yaml | kubectl apply -f -
 kubectl get jwtauthenticator
 ```
 
+### NetBird
+
+`optional/netbird.yaml` installs a self-hosted NetBird and publishes it through the Cloudflare
+tunnel. Its releases all use the `netbird` chart, except for the OIDC client:
+
+| Release                 | Namespace        | Purpose                                                               |
+| ----------------------- | ---------------- | --------------------------------------------------------------------- |
+| `netbird-oidc-client`   | `iam`            | `KeycloakOIDCClient` `netbird` and its generated client secret        |
+| `netbird-server`        | `netbird-system` | Management, Signal, Relay, dashboard, Postgres and the routes         |
+| `netbird-operator`      | `operators`      | NetBird Kubernetes operator 0.10.0                                    |
+| `netbird-cluster-proxy` | `netbird-system` | `ClusterProxy`: reach the Kubernetes API with your NetBird identity   |
+| `netbird-router`        | `netbird-system` | `NetworkRouter` and `NetworkResource`: reach Services through NetBird |
+
+| Hostname                        | Serves                                  |
+| ------------------------------- | --------------------------------------- |
+| `netbird.${PUBLIC_DOMAIN_NAME}` | Dashboard                               |
+| `vpn.${PUBLIC_DOMAIN_NAME}`     | API, embedded IdP, Signal and Relay     |
+
+NetBird signs users in with its embedded IdP, which offers Keycloak as a connector. The local account
+`admin@${PUBLIC_DOMAIN_NAME}` works when Keycloak is unavailable:
+
+```shell
+kubectl -n netbird-system get secret netbird-management-credentials \
+  -o jsonpath='{.data.owner-password-plaintext}' | base64 -d; echo
+```
+
+#### NetBird prerequisites
+
+- `core/trust.yaml`, `harbor/keycloak.yaml`, `ucp/vault.yaml` and `optional/cloudflare.yaml` applied.
+- `DOMAIN_NAME`, `PUBLIC_DOMAIN_NAME` and `KEYCLOAK_REALM_NAME` set in `hack/samples/.env`.
+
+```shell
+set -a && source hack/samples/.env && set +a
+
+envsubst < hack/samples/optional/netbird.yaml | kubectl apply -f -
+```
+
+#### After the server is up
+
+The operator and its resources need objects that only exist once you can sign in. Their releases stay
+not ready until then.
+
+1. In the dashboard, create an admin service user and an access token for it, then store the token in
+   Vault. A token expires after at most 365 days.
+
+   ```shell
+   bao kv put secret/netbird/api token="<token>"
+   ```
+
+2. Under DNS, Zones, add a zone whose name and domain are both `mockingbird.internal`, and give its
+   distribution group to the users who need it. The router is not created without this zone.
+3. Under Groups, check that the `kubernetes` group of the cluster proxy exists.
+
+#### Access
+
+Connect a client, then reach a routed Service or the Kubernetes API:
+
+```shell
+netbird up --management-url https://vpn.${PUBLIC_DOMAIN_NAME}
+
+curl -I http://netbird-dashboard.netbird-system.mockingbird.internal
+
+netbird kubernetes list
+netbird kubernetes write-kubeconfig mockingbird
+```
+
+Routed Services are named `<service>.<namespace>.mockingbird.internal`. Add them to the `resources`
+list of the `netbird-router` release; they must be in `netbird-system`.
+
+> [!CAUTION]
+> The cluster proxy gives every member of the `device` group `cluster-admin`. Narrow
+> `cluster.rbac` in the sample before you add other users to that group.
+
+#### Cloudflare tunnel
+
+- NetBird clients use gRPC, so `optional/cloudflare.yaml` sets the tunnel protocol to `http2`.
+  Cloudflare does not support gRPC on tunnel public hostnames, so use this setup for testing only.
+- Clients older than 0.83.0 never connect to Signal through the tunnel (`no registration header`).
+  The sample sets `routingClientImage` to 0.85.2, and operator 0.10.0 ships a cluster proxy built on
+  0.85.1.
+
 ### Other
 
 ```shell
