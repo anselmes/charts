@@ -205,6 +205,11 @@ spec:
           value: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME},https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}/protocol/openid-connect/certs,kms
         - name: UI_OIDC_ISSUER_URL
           value: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}
+        # Logout also ends the Keycloak session. The KMS adds client_id; Keycloak checks
+        # post_logout_redirect_uri (URL-encoded https://kms.<domain>/ui/login) against the
+        # client's redirectUris.
+        # - name: UI_OIDC_LOGOUT_URL
+        #   value: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}/protocol/openid-connect/logout?post_logout_redirect_uri=https%3A%2F%2Fkms.${DOMAIN_NAME}%2Fui%2Flogin
         - name: UI_OIDC_CLIENT_ID
           valueFrom:
             secretKeyRef:
