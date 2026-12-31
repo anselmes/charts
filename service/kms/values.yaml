@@ -19,6 +19,30 @@ resources:
     cpu: 250m
     memory: 256Mi
 
+# Configuration for a NetHSM behind the KMS. The server subchart still needs the library, the
+# mounts and `--hsm-model other` (see `kms.initContainers`, `kms.extraVolumes` and `kms.extraArgs`).
+nethsm:
+  enabled: false
+  # `host:port` of the NetHSM.
+  address: ''
+  operatorUsername: operator
+  # Skip TLS verification (self-signed test instance), or pin the certificate instead.
+  insecureCert: false
+  sha256Fingerprints: []
+  configMapName: p11nethsm
+  # The operator passphrase, key `passphrase`. By default the Secret is created outside the chart.
+  secret:
+    create: false
+    name: nethsm-operator
+    passphrase: ''
+
+# Service for the KMIP socket server. The server itself also needs `KMS_SOCKET_SERVER_START`,
+# TLS and `KMS_CLIENTS_CA_CERT_FILE` (see `kms.extraEnv`).
+kmip:
+  enabled: false
+  name: kmip
+  port: 5696
+
 ## Eviden KMS server configuration.
 ## Every field here is translated to a `KMS_*` environment variable consumed
 ## directly by the server binary (see crate/server/src/config/command_line/).

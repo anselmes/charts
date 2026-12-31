@@ -1,0 +1,35 @@
+{{- /*
+SPDX-License-Identifier: GPL-3.0
+Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+*/ -}}
+{{- if .Values.nethsm.enabled }}
+# Configuration of Nitrokey's PKCS#11 library. It holds no passphrase: the KMS passes it as the PIN.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.nethsm.configMapName }}
+  labels:
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+data:
+  p11nethsm.conf: |
+    slots:
+      - label: NetHSM
+        operator:
+          username: {{ .Values.nethsm.operatorUsername | quote }}
+        instances:
+          - url: {{ printf "https://%s/api/v1" (required "nethsm.address is required when nethsm.enabled is true" .Values.nethsm.address) | quote }}
+            {{- if .Values.nethsm.insecureCert }}
+            danger_insecure_cert: true
+            {{- end }}
+            {{- with .Values.nethsm.sha256Fingerprints }}
+            sha256_fingerprints:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        retries:
+          count: 3
+          delay_seconds: 1
+        timeout_seconds: 10
+{{- end }}

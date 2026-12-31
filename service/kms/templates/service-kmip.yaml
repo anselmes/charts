@@ -1,0 +1,27 @@
+{{- /*
+SPDX-License-Identifier: GPL-3.0
+Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+*/ -}}
+{{- if .Values.kmip.enabled }}
+# The server subchart's Service only carries the HTTP port.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.kmip.name }}
+  labels:
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  type: ClusterIP
+  selector:
+    # The labels of the `kms` subchart's pods.
+    app.kubernetes.io/name: {{ .Values.kms.nameOverride | default "kms" }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: kmip
+      port: {{ .Values.kmip.port }}
+      targetPort: {{ .Values.kmip.port }}
+      protocol: TCP
+{{- end }}
