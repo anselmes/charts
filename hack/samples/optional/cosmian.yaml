@@ -1,0 +1,389 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kms-system
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kms-oidc-client
+  namespace: iam
+spec:
+  interval: 10m0s
+  releaseName: kms-oidc-client
+  timeout: 15m0s
+  dependsOn:
+    - name: keycloak
+      namespace: iam
+    - name: external-secrets-generator
+      namespace: sre
+  chart:
+    spec:
+      interval: 5m
+      chart: keycloak
+      version: 26.8.2
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    keycloak:
+      enabled: false
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: kms-oidc-client
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: "0"
+            target:
+              creationPolicy: Owner
+              template:
+                metadata:
+                  labels:
+                    operator.keycloak.org/kind: KeycloakOIDCClient
+                data:
+                  client-secret: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+    clients:
+      - type: KeycloakOIDCClient
+        name: kms
+        keycloakRef: keycloak
+        realmRef: ${KEYCLOAK_REALM_NAME}
+        client:
+          enabled: true
+          loginFlows:
+            - STANDARD
+          redirectUris:
+            - https://kms.${DOMAIN_NAME}/ui/callback
+            - https://kms.${DOMAIN_NAME}/ui/login
+          auth:
+            method: client-secret
+            secretRef:
+              name: kms-oidc-client
+              key: client-secret
+---
+# Cosmian KMS. HTTPS on 9998 serves the API and the web UI (Keycloak sign-in); KMIP on 5696
+# authenticates clients by certificate, as the certificate's common name. `ca-issuer` (see
+# core/trust.yaml) verifies those certificates and Keycloak's.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kms
+  namespace: kms-system
+spec:
+  interval: 10m0s
+  releaseName: kms
+  timeout: 15m0s
+  dependsOn:
+    - name: external-secrets-generator
+      namespace: sre
+    - name: external-secrets-store-iam
+      namespace: iam
+    - name: keycloak
+      namespace: iam
+    - name: kms-oidc-client
+      namespace: iam
+    - name: ca-issuer
+      namespace: cert-manager
+    - name: trust
+      namespace: cert-manager
+    - name: gateway
+      namespace: kube-system
+    - name: operator
+      namespace: operators
+  chart:
+    spec:
+      interval: 5m
+      chart: kms
+      version: 5.31.0
+      sourceRef:
+        kind: HelmRepository
+        name: labsonline-catalog
+        namespace: sre
+  install:
+    crds: CreateReplace
+    remediation:
+      remediateLastFailure: true
+      retries: 3
+  upgrade:
+    crds: CreateReplace
+  values:
+    kmip:
+      enabled: true
+    # NetHSM through Nitrokey's PKCS#11 library (the KMS model `other`). Create the Secret
+    # `nethsm-operator` first (see hack/samples/README.md).
+    nethsm:
+      enabled: true
+      address: ${NETHSM_ADDRESS}
+      operatorUsername: ${NETHSM_OPERATOR_USERNAME}
+      # Self-signed test instance. Pin `sha256Fingerprints` for anything else.
+      insecureCert: true
+      secret:
+        create: false
+    # The server chart is a subchart aliased `kms`, so its server settings are under `kms.kms.*`.
+    kms:
+      replicaCount: 1
+      kms:
+        defaultUsername: admin
+        hostname: 0.0.0.0
+        port: 9998
+        uiEnabled: true
+        database:
+          type: postgresql
+        tls:
+          enabled: true
+          existingSecret: kms-tls
+      persistence:
+        enabled: false
+      initContainers:
+        # The KMS image has no NetHSM library; this fetches the pinned arm64 build. For amd64 nodes,
+        # use the x86_64 asset and its checksum.
+        - name: nethsm-pkcs11
+          image: curlimages/curl:8.24.0
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              curl -fsSL -o /hsm/libkmshsm.so https://github.com/Nitrokey/nethsm-pkcs11/releases/download/v3.0.1/nethsm-pkcs11-v3.0.1-aarch64-linux-glibc.so
+              echo "d9742b158c071f196104cfb9d42cbdf6d7f73c28ed1b04b477b20cc449e00d3a  /hsm/libkmshsm.so" | sha256sum -c
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: nethsm-lib
+              mountPath: /hsm
+      extraArgs:
+        - --hsm-model
+        - other
+      startupProbe:
+        httpGet:
+          scheme: HTTPS
+      livenessProbe:
+        httpGet:
+          scheme: HTTPS
+      readinessProbe:
+        httpGet:
+          scheme: HTTPS
+      extraEnv:
+        - name: KMS_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: kms-postgres-pguser-kms-postgres
+              key: uri
+        - name: KMS_SOCKET_SERVER_START
+          value: "true"
+        - name: KMS_CLIENTS_CA_CERT_FILE
+          value: /etc/cosmian-kms/ca/ca.crt
+        # OpenSSL trust for the calls to Keycloak.
+        - name: SSL_CERT_FILE
+          value: /etc/cosmian-kms/ca/ca.crt
+        - name: KMS_PUBLIC_URL
+          value: https://kms.${DOMAIN_NAME}
+        # Browser POSTs, such as UI logout, are refused from any other origin.
+        - name: KMS_CORS_ALLOWED_ORIGINS
+          value: https://kms.${DOMAIN_NAME}
+        # issuer,jwks,audience. Users need a verified email in Keycloak.
+        - name: KMS_JWT_AUTH_PROVIDER
+          value: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME},https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}/protocol/openid-connect/certs,kms
+        - name: UI_OIDC_ISSUER_URL
+          value: https://iam.${DOMAIN_NAME}/realms/${KEYCLOAK_REALM_NAME}
+        - name: UI_OIDC_CLIENT_ID
+          valueFrom:
+            secretKeyRef:
+              name: kms-oidc-credential
+              key: key
+        - name: UI_OIDC_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: kms-oidc-credential
+              key: secret
+        # NetHSM keys are `hsm::0::<id>`. No key-encryption key is set, so keys created in the KMS
+        # stay in PostgreSQL.
+        - name: OTHER_HSM_PKCS11_LIB
+          value: /opt/nethsm/libkmshsm.so
+        - name: KMS_HSM_SLOT
+          value: "0"
+        - name: KMS_HSM_ADMIN
+          value: "${KMS_HSM_ADMIN}"
+        - name: KMS_HSM_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nethsm-operator
+              key: passphrase
+      extraVolumes:
+        - name: nethsm-lib
+          emptyDir: {}
+        - name: p11nethsm
+          configMap:
+            name: p11nethsm
+        - name: ca-issuer
+          secret:
+            secretName: ca-issuer
+            items:
+              - key: ca.crt
+                path: ca.crt
+      extraVolumeMounts:
+        - name: nethsm-lib
+          mountPath: /opt/nethsm
+          readOnly: true
+        - name: p11nethsm
+          mountPath: /etc/nitrokey
+          readOnly: true
+        - name: ca-issuer
+          mountPath: /etc/cosmian-kms/ca
+          readOnly: true
+    secret:
+      enabled: true
+      externalSecrets:
+        - kind: ExternalSecret
+          name: kms-admin-password
+          externalSecretSpec:
+            target:
+              creationPolicy: Orphan
+              immutable: true
+              template:
+                data:
+                  password: "{{ .password }}"
+            dataFrom:
+              - sourceRef:
+                  generatorRef:
+                    apiVersion: generators.external-secrets.io/v1alpha1
+                    kind: ClusterGenerator
+                    name: password-generator
+        # OIDC client secret generated in `iam` (see kms-oidc-client above).
+        - kind: ExternalSecret
+          name: kms-oidc-credential
+          hook: pre-install,pre-upgrade
+          externalSecretSpec:
+            refreshInterval: 1h
+            secretStoreRef:
+              name: external-secrets-store-iam
+              kind: SecretStore
+            target:
+              creationPolicy: Owner
+              template:
+                data:
+                  key: kms
+                  secret: "{{ .clientSecret }}"
+            data:
+              - secretKey: clientSecret
+                remoteRef:
+                  key: kms-oidc-client
+                  property: client-secret
+    ca:
+      enabled: true
+      certificates:
+        # Server certificate for both ports. `cosmian` is the `server_name` in the Vault seal.
+        - name: kms
+          hook: pre-install,pre-upgrade
+          duration: 2160h
+          renewal: 360h
+          dns:
+            name: cosmian
+            aliases:
+              - cosmian
+              - kms
+              - kms.kms-system.svc
+              - kms.kms-system.svc.cluster.local
+              - kmip.kms-system.svc
+              - kmip.kms-system.svc.cluster.local
+              - kmip.${DOMAIN_NAME}
+            usages:
+              - digital signature
+              - key encipherment
+              - server auth
+          issuerRef:
+            name: ca-issuer
+            kind: ClusterIssuer
+        # Client certificate for the KMS: its common name is the KMS user `admin`.
+        - name: cosmian-client-admin
+          hook: pre-install,pre-upgrade
+          duration: 2160h
+          renewal: 360h
+          dns:
+            name: admin
+            usages:
+              - digital signature
+              - client auth
+          issuerRef:
+            name: ca-issuer
+            kind: ClusterIssuer
+    data:
+      postgres:
+        enabled: true
+        # No delete finalizers: an uninstall, or a Flux install retry, must not erase the keys.
+        finalizers: []
+        instances:
+          - name: kms
+            replicas: 1
+            dataVolumeClaimSpec:
+              accessModes:
+                - ReadWriteOnce
+              resources:
+                requests:
+                  storage: 5Gi
+        proxy:
+          pgBouncer:
+            replicas: 1
+        # The Percona operator needs the pgbackrest block even without schedules
+        backups:
+          enabled: true
+    gateway:
+      enabled: true
+      routes:
+        - name: kms-http-route
+          kind: HTTPRoute
+          hostnames:
+            - kms.${DOMAIN_NAME}
+          rules:
+            - backendRefs:
+                - name: kms
+                  port: 9998
+          listeners:
+            - kind: ListenerSet
+              name: default-gateway-listeners
+              namespace: kube-system
+        # KMIP from outside the cluster. Passthrough: the KMS checks the client certificate itself.
+        - name: kms-kmip-route
+          kind: TLSRoute
+          hostnames:
+            - kmip.${DOMAIN_NAME}
+          rules:
+            - backendRefs:
+                - name: kmip
+                  port: 5696
+          listeners:
+            - kind: ListenerSet
+              name: default-gateway-listeners
+              namespace: kube-system
+              sectionName: tls
+      policies:
+        - name: tls-upstream-kms
+          validation:
+            hostname: kms.kms-system.svc.cluster.local
+            caCertificateRefs:
+              - group: ""
+                kind: Secret
+                name: ca-issuer
+          targetRefs:
+            - group: ""
+              kind: Service
+              name: kms

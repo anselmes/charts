@@ -227,7 +227,7 @@ The realm import creates the `saml` client scope, shared by every SAML client (S
 ## Infra Services
 
 Vault (OpenBao) auto-unseals through a [Cosmian KMS](https://docs.cosmian.com/key_management_system/integrations/openbao.html)
-outside the cluster, over KMIP with mutual TLS. It initializes itself from the `initialize`
+in `kms-system` (`optional/cosmian.yaml`), over KMIP with mutual TLS. It initializes itself from the `initialize`
 stanzas in its config, which create the `admin` userpass user. No recovery key or root token is
 generated. It also registers Keycloak as an OIDC login, so apply the Identity Services section
 first.
@@ -249,10 +249,10 @@ for the Keycloak sign-in.
 
 The KMS and its key:
 
-- Cosmian KMS (non-FIPS build) reachable from the cluster on port 5696.
+- `optional/cosmian.yaml` applied (Cosmian KMS, non-FIPS build, KMIP on port 5696).
 - An active AES-256 key, on which the user `vault` may `Encrypt` and `Decrypt`.
-- The `ca-issuer-tls` and `cosmian-client-vault` secrets.
-  The KMS certificate and `ca-issuer` must share the same root CA.
+- The certificates come from `ca-issuer`: the KMS server certificate, and the `CN=vault` client
+  certificate that `ucp/vault.yaml` issues as `cosmian-client-vault-tls`.
 
 Set these variables from `hack/samples/.example.env` in `hack/samples/.env` (git-ignored):
 
@@ -266,6 +266,7 @@ Set these variables from `hack/samples/.example.env` in `hack/samples/.env` (git
 ```shell
 set -a && source hack/samples/.env && set +a
 
+envsubst < hack/samples/optional/cosmian.yaml | kubectl apply -f -
 envsubst < hack/samples/ucp/vault.yaml | kubectl apply -f -
 envsubst < hack/samples/ucp/netbox.yaml | kubectl apply -f -
 ```
@@ -273,6 +274,21 @@ envsubst < hack/samples/ucp/netbox.yaml | kubectl apply -f -
 OpenBao needs the KMS at every start and exits when it cannot reach it. Changing the seal of an
 initialized Vault needs a seal migration with recovery keys, which this setup does not generate,
 so switching seals means starting from an empty Vault database.
+
+### NetHSM behind the KMS
+
+`optional/cosmian.yaml` connects the KMS to a NetHSM, which must be provisioned, unlocked and
+reachable from the cluster. Set `NETHSM_ADDRESS` (`host:port`), `NETHSM_OPERATOR_USERNAME` and
+`KMS_HSM_ADMIN`, and create the Secret with the operator passphrase before applying:
+
+```shell
+kubectl create namespace kms-system
+kubectl -n kms-system create secret generic nethsm-operator \
+  --from-literal=passphrase="${TF_VAR_nethsm_operator_passphrase}"
+```
+
+The sample skips TLS verification, for a self-signed test instance. For any other NetHSM, remove
+`nethsm.insecureCert` and set `nethsm.sha256Fingerprints`.
 
 ### NetHSM alternative
 
