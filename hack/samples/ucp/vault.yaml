@@ -232,7 +232,7 @@ spec:
           # CN=vault client certificate for the Cosmian KMS (see hack/samples/README.md).
           - name: cosmian-client
             secret:
-              secretName: cosmian-client-vault
+              secretName: cosmian-client-vault-tls
               items:
                 - key: tls.crt
                   path: tls.crt
@@ -463,8 +463,9 @@ spec:
               client_cert = "/etc/ssl/certs/cosmian-client.crt"
               client_key  = "/etc/ssl/private/cosmian-client.key"
               ca_cert     = "/etc/ssl/certs/ca-issuer.crt"
-              # A name on the KMS certificate, so that KMS_ADDRESS may be an IP address.
-              server_name = "cosmian"
+              # A name on the KMS certificate, so that KMS_ADDRESS may be an IP address. It is also
+              # the SNI, which the gateway's TLSRoute matches when KMS_ADDRESS goes through it.
+              server_name = "${KMS_ADDRESS}"
               encrypt_alg = "AES_GCM"
             }
 
@@ -510,6 +511,19 @@ spec:
               - vault.ucp.svc
               - vault.ucp
               - vault
+          issuerRef:
+            name: ca-issuer
+            kind: ClusterIssuer
+        # Client certificate for the KMS: its common name is the KMS user `vault`.
+        - name: cosmian-client-vault
+          hook: pre-install,pre-upgrade
+          duration: 2160h
+          renewal: 360h
+          dns:
+            name: vault
+            usages:
+              - digital signature
+              - client auth
           issuerRef:
             name: ca-issuer
             kind: ClusterIssuer
