@@ -14,8 +14,8 @@ volumeBindingMode: {{ (index .Values.openebs "zfs-localpv").class.volumeBindingM
 {{- end }}
 allowVolumeExpansion: true
 parameters:
-  compression: on
-  dedup: on
+  compression: "on"
+  dedup: "on"
   fstype: zfs
   poolname: {{ (index .Values.openebs "zfs-localpv").class.poolname | default "rpool" }}
   recordsize: "128k"
@@ -42,8 +42,8 @@ volumeBindingMode: {{ (index .Values.openebs "zfs-localpv").class.volumeBindingM
 {{- end }}
 allowVolumeExpansion: true
 parameters:
-  compression: on
-  dedup: on
+  compression: "on"
+  dedup: "on"
   poolname: {{ (index .Values.openebs "zfs-localpv").class.poolname | default "rpool" }}
   thinprovision: "yes"
 {{- with (index .Values.openebs "zfs-localpv").class.topology }}
